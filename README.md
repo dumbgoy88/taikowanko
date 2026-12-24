@@ -1,6 +1,7 @@
 # Taikowanko (太鼓わんこ)
 
-A Taiko practice app for someone with good rhythm and new sticks. It reads your installed osu!
+A Taiko practice app for Linux, for people with good rhythm and new sticks. It was made for playing
+osu!taiko on a physical drum, and works on a keyboard too. It reads your installed osu!
 charts, works out what is in them, makes small steps between "easy" and "bursts everywhere", shows
 how to play each pattern with your hands, and tells you what your playing actually shows.
 
@@ -9,7 +10,8 @@ how to play each pattern with your hands, and tells you what your playing actual
 ## Start it
 
 ```fish
-cd ~/.t3/projects/osumap/taikowanko
+git clone https://github.com/dumbgoy88/taikowanko
+cd taikowanko
 ./install.sh          # builds, adds a launcher to the KDE menu and ~/.local/bin/taikowanko
 taikowanko            # or pick "Taikowanko" from the menu
 ```
@@ -26,8 +28,8 @@ sudo pacman -S --needed rust sdl3 rubberband sqlite ffmpeg pkgconf
 
 ## First fifteen minutes
 
-1. **Controller**: hit all four zones, then run *Sound* calibration. Do this first. Your default
-   output is HDMI, which can add a lot of delay.
+1. **Controller**: hit all four zones, then run *Sound* calibration, above all if your sound goes
+   through HDMI or Bluetooth.
 2. **Home → Start**: the short assessment. Two and a half minutes, no score, repeatable, skippable.
 3. **Build my practice set**: six charts from songs you own, about 1.0★ to 2.2★.
 4. Play one. If a bar breaks, use *Loop … slowly* on the result page.
@@ -47,7 +49,10 @@ sudo pacman -S --needed rust sdl3 rubberband sqlite ffmpeg pkgconf
 
 | | |
 |---|---|
-| ![Practice lane](docs/images/lane.png) | ![Pattern library](docs/images/pattern.png) |
+| ![Practice lane](docs/images/lane.png) | ![Practice set](docs/images/practice.png) |
+| ![Pattern library](docs/images/pattern.png) | ![Technique lesson](docs/images/technique.png) |
+| ![Chart analysis](docs/images/charts.png) | ![Why these notes?](docs/images/why.png) |
+| ![Progress](docs/images/progress.png) | ![Controller test](docs/images/controller.png) |
 
 **Single-note practice.** Any chart can be played as *Don only*, *Ka only* or *Don / Ka runs*
 (choose under *Notes* on the Practice page or in the pause menu). Notes keep their red or blue.
@@ -69,5 +74,18 @@ Outside of play the drum works the menus: rims step through buttons, centre pres
 [Training method](docs/TRAINING.md) · [The TDC10](docs/CONTROLLER.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [Development](docs/DEVELOPMENT.md)
 
-Code: MIT. Fonts: SIL OFL (see `assets/fonts/LICENSES.md`). Wanko and all illustrations and sounds
+## Good to know
+
+- Developed and tested on CachyOS with KDE Plasma (Wayland), osu!lazer and a Rythmagica TDC10. Other
+  setups should work but are less tested. There is no Windows version.
+- The numbers in [Research](docs/RESEARCH.md) and [Progress](PROGRESS.md) come from the person it was
+  made for. Yours are worked out from your own plays.
+- Most of the code was written with [Claude Code](https://claude.com/claude-code).
+- Not affiliated with osu!, Taiko no Tatsujin or Rythmagica. No game assets are included.
+
+![Wanko](docs/images/wanko.png)
+
+[Extras](extras/README.md) holds a few older osu! helper scripts.
+
+Code: [MIT](LICENSE). Fonts: SIL OFL (see `assets/fonts/LICENSES.md`). Wanko and all illustrations and sounds
 are original to this project.

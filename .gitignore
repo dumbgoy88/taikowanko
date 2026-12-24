@@ -5,3 +5,4 @@
 *.realm
 *.db
 /screenshots/private
+__pycache__/
