@@ -97,7 +97,8 @@ pub fn stats(c: &Chart) -> Stats {
     }
     s.fastest_burst_ms = f64::MAX;
     let mut top: std::collections::HashMap<String, usize> = Default::default();
-    let mut spacing: std::collections::HashMap<i32, f64> = Default::default();
+    // Ordered, so the sum below is identical on every run.
+    let mut spacing: std::collections::BTreeMap<i32, f64> = Default::default();
     for w in n.windows(2) {
         let b = (w[1].time - w[0].time) / c.timing_at(w[0].time).beat_len * (s.felt_bpm / bpm);
         *spacing.entry(((b * 12.0).round() as i32).min(48)).or_default() += 1.0;

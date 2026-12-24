@@ -380,6 +380,10 @@ impl App {
             }
             Ask::Continue => {
                 self.play = None;
+                if self.purpose == Purpose::Assessment {
+                    self.make_batch();
+                    self.tab = Tab::Practice;
+                }
                 if let Some(p) = &mut self.plan {
                     p.at += 1;
                     self.interlude = true;
@@ -496,10 +500,14 @@ impl App {
 
         if let Some(mut p) = self.play.take() {
             p.update(&mut self.engine, &self.st, now);
-            let has_next = self.purpose == Purpose::Plan && self.plan.as_ref().is_some_and(|p| p.at + 1 < p.steps.len());
+            let next = match self.purpose {
+                Purpose::Plan if self.plan.as_ref().is_some_and(|p| p.at + 1 < p.steps.len()) => Some("Continue"),
+                Purpose::Assessment => Some("Build my practice set"),
+                _ => None,
+            };
             let tex = &self.tex;
             CentralPanel::default().frame(Frame::new().fill(PAPER)).show(ui, |ui| {
-                p.ui(ui, &mut self.st, &mut self.engine, now, &|n| tex.get(n).cloned(), has_next);
+                p.ui(ui, &mut self.st, &mut self.engine, now, &|n| tex.get(n).cloned(), next);
             });
             let ask = p.ask();
             self.play = Some(p);

@@ -422,6 +422,21 @@ fn sessions_are_stored_and_simulated_ones_kept_apart() {
 }
 
 #[test]
+fn assessment_results_place_the_practice_set() {
+    use taikowanko::training::placement;
+    let (c, _) = assessment(92.0, Hand::R);
+    let run = |f: &dyn Fn(usize, &str) -> bool| perform(&c, |i, _, g, _| f(i, g).then_some((wobble(i), true))).0;
+    let mono = |g: &str| g.chars().all(|x| Some(x) == g.chars().next());
+    let new_to_bursts = placement(&run(&|i, g| g.len() < 3 || i % 2 == 0));
+    let colour_trouble = placement(&run(&|i, g| mono(g) || g.len() != 3 || i % 3 == 0));
+    let strong = placement(&run(&|_, _| true));
+    assert!(new_to_bursts.shift < 0.0 && new_to_bursts.min_gap > colour_trouble.min_gap);
+    assert!(colour_trouble.note.contains("mixed ones slipped"), "{colour_trouble:?}");
+    assert!(strong.shift > 0.0);
+    assert_eq!(placement(&[]), Default::default());
+}
+
+#[test]
 fn assessment_is_short_and_covers_everything() {
     let (c, parts) = assessment(92.0, Hand::R);
     assert!(c.last_time() < 170_000.0);

@@ -524,11 +524,11 @@ impl Play {
 
     // ---- drawing -------------------------------------------------------------------------
 
-    pub fn ui(&mut self, ui: &mut Ui, st: &mut Settings, engine: &mut Engine, now: u64, sprite: &dyn Fn(&str) -> Option<TextureHandle>, has_next: bool) {
+    pub fn ui(&mut self, ui: &mut Ui, st: &mut Settings, engine: &mut Engine, now: u64, sprite: &dyn Fn(&str) -> Option<TextureHandle>, next: Option<&str>) {
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, PAPER);
         match &self.phase {
-            Phase::Done(_) => return self.results_ui(ui, st, sprite, has_next),
+            Phase::Done(_) => return self.results_ui(ui, st, sprite, next),
             Phase::Failed(e) => {
                 let e = e.clone();
                 ui.vertical_centered(|ui| {
@@ -735,7 +735,7 @@ impl Play {
         });
     }
 
-    fn results_ui(&mut self, ui: &mut Ui, st: &Settings, sprite: &dyn Fn(&str) -> Option<TextureHandle>, has_next: bool) {
+    fn results_ui(&mut self, ui: &mut Ui, st: &Settings, sprite: &dyn Fn(&str) -> Option<TextureHandle>, next: Option<&str>) {
         let Phase::Done(rep) = &self.phase else { return };
         let mut ask = None;
         let s = &rep.summary;
@@ -802,15 +802,15 @@ impl Play {
                     });
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        if has_next {
-                            let b = button(ui, "Continue", Btn::Primary);
+                        if let Some(label) = next {
+                            let b = button(ui, label, Btn::Primary);
                             focus_first(ui, &b);
                             if b.clicked() {
                                 ask = Some(Ask::Continue);
                             }
                         }
-                        let b = button(ui, "Play again", if has_next { Btn::Plain } else { Btn::Primary });
-                        if !has_next {
+                        let b = button(ui, "Play again", if next.is_some() { Btn::Plain } else { Btn::Primary });
+                        if next.is_none() {
                             focus_first(ui, &b);
                         }
                         if b.clicked() {

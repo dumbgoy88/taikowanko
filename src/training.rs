@@ -181,7 +181,7 @@ struct Pick {
     recipe: Recipe,
 }
 
-fn try_slot(e: &Entry, src: &Chart, s: &Slot, range: (f64, f64), played: bool) -> Option<Pick> {
+fn try_slot(e: &Entry, src: &Chart, s: &Slot, range: (f64, f64), min_gap: f64, played: bool) -> Option<Pick> {
     let mut best: Option<Pick> = None;
     let mid = (range.0 + range.1) / 2.0;
     for &rhythm in s.rhythms {
@@ -200,7 +200,7 @@ fn try_slot(e: &Entry, src: &Chart, s: &Slot, range: (f64, f64), played: bool) -
                     continue;
                 }
                 let b = st.bursts_per_min;
-                if b < s.bursts.0 || b > s.bursts.1 || (s.bursts.1 > 0.0 && st.fastest_burst_ms < s.burst_ms) {
+                if b < s.bursts.0 || b > s.bursts.1 || (s.bursts.1 > 0.0 && st.fastest_burst_ms < if min_gap > 0.0 { min_gap.min(s.burst_ms + 16.0).max(s.burst_ms - 8.0) } else { s.burst_ms }) {
                     continue;
                 }
                 let total = st.bursts.iter().sum::<usize>().max(1) as f64;
@@ -375,10 +375,47 @@ pub fn brand(c: &mut Chart, src: &Entry, slot: usize, focus: &str, stars: f64) {
     c.meta.set_id = -1;
 }
 
+/// What the last assessment says about bursts, used to place the set.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Placement {
+    pub shift: f64,
+    /// Bursts tighter than this are left out of the burst exercises, ms.
+    pub min_gap: f64,
+    pub note: String,
+}
+
+pub fn placement(h: &[crate::coach::Hit]) -> Placement {
+    let rate = |f: &dyn Fn(&crate::coach::Hit) -> bool| {
+        let v: Vec<_> = h.iter().filter(|x| x.subdiv.is_burst() && f(x)).collect();
+        (v.len() >= 9).then(|| v.iter().filter(|x| x.verdict.good()).count() as f64 / v.len() as f64)
+    };
+    let mono = |x: &crate::coach::Hit| x.group.chars().all(|c| Some(c) == x.group.chars().next());
+    let one = rate(&|x| x.group.len() == 3 && mono(x));
+    let mix = rate(&|x| x.group.len() == 3 && !mono(x));
+    let five = rate(&|x| x.group.len() == 5);
+    let (Some(one), Some(mix)) = (one, mix) else { return Placement::default() };
+    let p = |x: f64| format!("{:.0}%", x * 100.0);
+    if one < 0.65 {
+        Placement { shift: -0.1, min_gap: 122.0, note: format!("Your assessment showed bursts are still new ({} hit), so this set uses slower ones.", p(one)) }
+    } else if mix < one - 0.15 {
+        Placement { shift: 0.0, min_gap: 112.0, note: format!("In your assessment one-colour bursts held ({}) and mixed ones slipped ({}), so colour changes come in slowly.", p(one), p(mix)) }
+    } else if mix > 0.9 && five.is_some_and(|f| f > 0.85) {
+        Placement { shift: 0.15, min_gap: 95.0, note: "Your assessment went well through the five-note bursts, so this set starts a little higher.".into() }
+    } else {
+        Placement { shift: 0.0, min_gap: 105.0, note: String::new() }
+    }
+}
+
 /// Build the set. `shift` moves every target range, e.g. +0.2 for the next set.
 pub fn build_batch(db: &Db, level: &Level, avoid: &HashSet<String>) -> Result<Vec<Exercise>> {
     // Follow the player: a level around 1.8 uses the ranges as written.
-    let shift = ((level.stars - 1.8) * 0.5).clamp(-0.15, 0.6);
+    let place = crate::coach::sessions(db, 200)?
+        .into_iter()
+        .find(|s| s.activity == "Assessment")
+        .and_then(|s| crate::coach::session_hits(db, s.id).ok())
+        .map(|h| placement(&h))
+        .unwrap_or_default();
+    let shift = ((level.stars - 1.8) * 0.5).clamp(-0.15, 0.6) + place.shift;
     let all: Vec<Entry> = library::entries(db, "WHERE kind='native' AND excluded=0 AND audio_ref IS NOT NULL")?
         .into_iter()
         .filter(|e| e.stats.tempo_changes == 0 && e.stats.length_ms > 60_000.0 && !avoid.contains(&e.set_key))
@@ -404,7 +441,7 @@ pub fn build_batch(db: &Db, level: &Level, avoid: &HashSet<String>) -> Result<Ve
                             continue;
                         }
                         let range = (s.range.0 + shift, s.range.1 + shift);
-                        if let Some(p) = try_slot(e, &src, s, range, played.contains(&e.set_key)) {
+                        if let Some(p) = try_slot(e, &src, s, range, place.min_gap, played.contains(&e.set_key)) {
                             found.lock().unwrap().push((i, p));
                         }
                     }
@@ -428,11 +465,15 @@ pub fn build_batch(db: &Db, level: &Level, avoid: &HashSet<String>) -> Result<Ve
         used.insert(p.entry.set_key.clone());
         used.insert(title(&p));
         let mut info = describe(s, range, &p, played.contains(&p.entry.set_key));
+        if s.bursts.1 > 0.0 && !place.note.is_empty() {
+            info.why_song = format!("{} {}", info.why_song, place.note);
+        }
         let warn = validate(&p.chart, None);
         info.note = warn.join(" ");
         brand(&mut p.chart, &p.entry, i + 1, s.focus, p.stars);
         let id = library::hex(&<md5::Md5 as md5::Digest>::digest(p.chart.to_osu()))[..10].to_string();
         let key = store(db, i + 1, &p.chart, &p.entry, &info, &format!("tw{:02}-{id}", i + 1))?;
+        db.set(&format!("source:{key}"), &p.entry.set_key)?;
         out.push(Exercise { slot: i + 1, key, info });
     }
     if out.is_empty() {

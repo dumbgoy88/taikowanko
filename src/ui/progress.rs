@@ -71,6 +71,7 @@ fn when(t: i64) -> String {
     match d {
         d if d < 3600 => format!("{} min ago", d / 60),
         d if d < 86400 => format!("{} h ago", d / 3600),
+        d if d < 2 * 86400 => "yesterday".into(),
         d => format!("{} days ago", d / 86400),
     }
 }
