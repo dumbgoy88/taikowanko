@@ -1,0 +1,191 @@
+//! Off-screen rendering for visual checks, with an optional scripted player.
+//! `taikowanko shot <scene> <out.png> [WIDTHxHEIGHT] [seconds]`
+
+use crate::Gfx;
+use anyhow::{Result, bail};
+use egui::Modifiers;
+use std::time::Duration;
+use taikowanko::audio::{Engine, sdl3_ticks_ns};
+use taikowanko::chart::Kind;
+use taikowanko::db::Db;
+use taikowanko::judge::Zone;
+use taikowanko::pattern::{Hand, Subdiv};
+use taikowanko::plan::{self, Length, Rng};
+use taikowanko::simplify::Colors;
+use taikowanko::ui::{App, Purpose, Tab, play::loop_spec};
+
+pub fn run(a: &[String]) -> Result<()> {
+    let [scene, out, rest @ ..] = a else { bail!("shot <scene> <out.png> [WxH] [seconds]") };
+    let size = rest.first().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1280, 820));
+    let secs: f64 = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.2);
+    for (k, v) in [("SDL_VIDEO_DRIVER", "offscreen"), ("SDL_AUDIO_DRIVER", "dummy")] {
+        if std::env::var_os(k).is_none() {
+            sdl3::hint::set(k, v);
+        }
+    }
+    let sdl = sdl3::init()?;
+    let video = sdl.video()?;
+    let audio = sdl.audio().ok();
+    let mut g = Gfx::new(&video, size)?;
+    let engine = Engine::new(audio.as_ref(), 256);
+    let mut app = App::new(&g.ctx, Db::open_default()?, engine);
+    app.simulated = true;
+    if let Ok(s) = std::env::var("SHOT_SCALE") {
+        app.st.ui_scale = s.parse().unwrap_or(1.0);
+    }
+    let mut pump = sdl.event_pump()?;
+    let mut step = |g: &mut Gfx, app: &mut App, cap: Option<&std::path::Path>| {
+        while pump.poll_event().is_some() {}
+        g.frame(app, vec![], Modifiers::NONE, cap);
+    };
+    // Let indexing finish so screens have content.
+    while app.index.is_some() {
+        step(&mut g, &mut app, None);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if app.batch.is_empty() && !scene.starts_with("empty") {
+        app.make_batch();
+        app.toast = None;
+    }
+    let first = app.batch.get(app.batch.len().saturating_sub(2)).map(|b| b.key.clone()).unwrap_or_default();
+    let (mut skill, mut miss) = (1.0f64, 0.0f64);
+    let mut lane = false;
+    match scene.as_str() {
+        "home" | "empty" => {}
+        "practice" => app.tab = Tab::Practice,
+        "charts" | "simplify" => {
+            app.tab = Tab::Charts;
+            let k = app.lib.iter().filter(|e| e.kind == "native" && e.stars > 2.6 && e.stats.bursts[0] > 10).map(|e| e.key.clone()).next().unwrap_or(first.clone());
+            app.charts.open(&k);
+        }
+        "why" => {
+            let e = app.lib.iter().find(|e| e.kind == "native" && e.stars > 2.6 && e.stats.bursts[0] > 20).cloned().ok_or(anyhow::anyhow!("no chart"))?;
+            let c = e.load()?;
+            let t = taikowanko::analyze::hard_spots(&c, &app.level, 1).first().map(|h| h.start);
+            app.why = taikowanko::ui::why::open(&app, &e, &c, t);
+        }
+        "patterns" => app.tab = Tab::Patterns,
+        s if s.starts_with("pattern:") => {
+            app.tab = Tab::Patterns;
+            let (c, t) = s[8..].split_once(':').unwrap_or((&s[8..], ""));
+            app.patterns.open(c, if t == "t" { Subdiv::Triplet } else { Subdiv::Sixteenth });
+        }
+        s if s.starts_with("lesson:") => {
+            app.tab = Tab::Technique;
+            app.technique.open(&s[7..]);
+        }
+        "technique" => app.tab = Tab::Technique,
+        "progress" => app.tab = Tab::Progress,
+        "controller" => {
+            app.tab = Tab::Controller;
+            lane = true;
+        }
+        "settings" => app.tab = Tab::Settings,
+        "interlude" => app.start_plan(Length::Standard),
+        "assessment" | "assessment-results" => app.start_assessment(),
+        "pause" | "play" | "clean" | "results" | "notation" | "don" | "runs" => {
+            match scene.as_str() {
+                "clean" => app.st.clean = true,
+                "notation" => (app.st.overlays.notation, app.st.overlays.syllables, app.st.overlays.recovery, app.st.overlays.sixteenths) = (true, true, true, true),
+                _ => {}
+            }
+            let c = match scene.as_str() {
+                "don" => Colors::AllDon,
+                "runs" => Colors::Runs,
+                _ => Colors::Original,
+            };
+            app.start_entry(&first, |mut s| {
+                s.colors = c;
+                s
+            });
+        }
+        "loop" => app.start_entry(&first, |s| {
+            let h = taikowanko::analyze::hard_spots(&s.chart, &Default::default(), 1);
+            let (a, b) = h.first().map(|h| (h.start, h.end)).unwrap_or((0.0, 8000.0));
+            loop_spec(s, a, b, 0.75)
+        }),
+        "reading" => app.start(plan::reading_spec(7, 80.0, 3), Purpose::Free),
+        _ => bail!("unknown scene {scene}"),
+    }
+    if scene.contains("results") {
+        (skill, miss) = (26.0, 0.06);
+    }
+    let start = sdl3_ticks_ns();
+    let mut bot = Bot { next: 0, rng: Rng(0x5eed), sd: skill, miss, pass: 0 };
+    let mut fake = 0u64;
+    loop {
+        let now = sdl3_ticks_ns();
+        bot.play(&mut app);
+        if lane && now - start > fake * 140_000_000 {
+            let z = Zone::ALL[[1, 2, 1, 3, 2, 0][fake as usize % 6]];
+            app.press(app.st.zones[z.index()][0], now);
+            if fake % 7 == 3 {
+                app.press(app.st.zones[z.index()][0], now + 21_000_000);
+            }
+            if fake % 9 == 5 {
+                app.press(app.st.zones[1][0], now + 60_000_000);
+                app.press(app.st.zones[0][0], now + 66_000_000);
+            }
+            fake += 1;
+        }
+        let done = if scene.contains("results") { app.play.as_ref().is_some_and(|p| p.finished().is_some()) } else { (now - start) as f64 / 1e9 > secs };
+        if done {
+            break;
+        }
+        step(&mut g, &mut app, None);
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    if scene == "pause" {
+        let k = app.st.pause[0];
+        app.press(k, sdl3_ticks_ns());
+    }
+    for _ in 0..3 {
+        step(&mut g, &mut app, None);
+    }
+    step(&mut g, &mut app, Some(std::path::Path::new(out)));
+    Ok(())
+}
+
+/// Plays through the real input path with human-like spread. Runs are marked as simulated.
+struct Bot {
+    next: usize,
+    rng: Rng,
+    sd: f64,
+    miss: f64,
+    pass: usize,
+}
+
+impl Bot {
+    fn play(&mut self, app: &mut App) {
+        let Some(p) = &app.play else { return };
+        if !p.running() {
+            return;
+        }
+        let now = sdl3_ticks_ns();
+        let t = p.now(&app.engine, &app.st, now);
+        let notes = &p.lane_chart().notes;
+        if self.next > 0 && t < notes[0].time - 50.0 {
+            (self.next, self.pass) = (0, self.pass + 1);
+        }
+        let mut hits = Vec::new();
+        while let Some(n) = notes.get(self.next) {
+            let gauss = (0..6).map(|_| self.rng.below(1000) as f64 / 1000.0).sum::<f64>() - 3.0;
+            if n.time + gauss * self.sd * 0.2 > t {
+                break;
+            }
+            if self.rng.below(1000) as f64 / 1000.0 >= self.miss {
+                let h = if self.next % 2 == 0 { Hand::R } else { Hand::L };
+                hits.push(match (n.kind, h) {
+                    (Kind::Don, Hand::L) => Zone::LeftDon,
+                    (Kind::Don, Hand::R) => Zone::RightDon,
+                    (Kind::Ka, Hand::L) => Zone::LeftKa,
+                    (Kind::Ka, Hand::R) => Zone::RightKa,
+                });
+            }
+            self.next += 1;
+        }
+        for z in hits {
+            app.press(app.st.zones[z.index()][0], now);
+        }
+    }
+}

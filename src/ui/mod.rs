@@ -1,0 +1,637 @@
+//! Application state, navigation and the glue between screens.
+
+pub mod art;
+pub mod charts;
+pub mod controller;
+pub mod home;
+pub mod patterns;
+pub mod play;
+pub mod practice;
+pub mod progress;
+pub mod settings;
+pub mod technique;
+pub mod theme;
+pub mod why;
+
+use crate::analyze::Level;
+use crate::audio::{Engine, Pcm};
+use crate::coach::{self, Advice, Insight, Session};
+use crate::db::Db;
+use crate::input::DrumDevice;
+use crate::library::{self, Entry, IndexReport, Progress, Ref, Source, SourceKind};
+use crate::plan::{self, Plan};
+use crate::settings::{Bind, Settings};
+use crate::training::{self, Exercise};
+use egui::*;
+use play::{Ask, Play, PlaySpec};
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use theme::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Home,
+    Practice,
+    Charts,
+    Patterns,
+    Technique,
+    Progress,
+    Controller,
+    Settings,
+}
+
+pub const TABS: [(Tab, &str, &str); 8] = [
+    (Tab::Home, "家", "Home"),
+    (Tab::Practice, "稽古", "Practice"),
+    (Tab::Charts, "譜面", "My Charts"),
+    (Tab::Patterns, "型", "Pattern Library"),
+    (Tab::Technique, "技", "Technique"),
+    (Tab::Progress, "記録", "Progress"),
+    (Tab::Controller, "太鼓", "Controller"),
+    (Tab::Settings, "設定", "Settings"),
+];
+
+pub struct Job<T> {
+    pub progress: Arc<Progress>,
+    pub rx: Receiver<T>,
+}
+
+impl<T: Send + 'static> Job<T> {
+    pub fn spawn(f: impl FnOnce(&Progress) -> T + Send + 'static) -> Job<T> {
+        let progress = Arc::new(Progress::default());
+        let (tx, rx) = channel();
+        let p = progress.clone();
+        std::thread::spawn(move || {
+            let r = f(&p);
+            p.finished.store(true, Ordering::Relaxed);
+            let _ = tx.send(r);
+        });
+        Job { progress, rx }
+    }
+    pub fn fraction(&self) -> Option<f32> {
+        let t = self.progress.total.load(Ordering::Relaxed);
+        (t > 0).then(|| self.progress.done.load(Ordering::Relaxed) as f32 / t as f32)
+    }
+    pub fn message(&self) -> String {
+        self.progress.message.lock().unwrap().clone()
+    }
+}
+
+/// Which screen a finished exercise returns to and what it was for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Purpose {
+    #[default]
+    Free,
+    Assessment,
+    Plan,
+}
+
+pub struct App {
+    pub db: Db,
+    pub engine: Engine,
+    pub st: Settings,
+    saved: Settings,
+    pub tab: Tab,
+    pub play: Option<Play>,
+    pub purpose: Purpose,
+    pub plan: Option<Plan>,
+    pub interlude: bool,
+    pub lib: Vec<Entry>,
+    pub batch: Vec<Exercise>,
+    pub sessions: Vec<Session>,
+    pub level: Level,
+    pub advice: Advice,
+    pub insights: Vec<Insight>,
+    pub drum: Option<DrumDevice>,
+    drum_seen: u64,
+    pub index: Option<Job<anyhow::Result<IndexReport>>>,
+    pub report: Option<IndexReport>,
+    pub gen_job: Option<Job<anyhow::Result<String>>>,
+    pub toast: Option<(String, u64)>,
+    pub now: u64,
+    pub cache: Arc<Mutex<Option<(Ref, Pcm)>>>,
+    tex: HashMap<String, TextureHandle>,
+    pub charts: charts::State,
+    pub patterns: patterns::State,
+    pub technique: technique::State,
+    pub controller: controller::State,
+    pub practice: practice::State,
+    pub progress: progress::State,
+    pub why: Option<why::Why>,
+    /// Set while a text field has focus, so drum keys can be typed.
+    pub typing: bool,
+    /// Menu movements made on the drum, handed to egui with the next frame.
+    pub nav_events: Vec<Event>,
+    pub simulated: bool,
+}
+
+impl App {
+    pub fn new(ctx: &Context, db: Db, engine: Engine) -> App {
+        theme::install(ctx);
+        let mut st: Settings = db.get("settings").unwrap_or_default();
+        for s in library::discover() {
+            if !st.sources.iter().any(|x| x.path == s.path) {
+                st.sources.push(s);
+            }
+        }
+        let mut app = App {
+            engine,
+            saved: st.clone(),
+            st,
+            tab: Tab::Home,
+            play: None,
+            purpose: Purpose::Free,
+            plan: None,
+            interlude: false,
+            lib: vec![],
+            batch: vec![],
+            sessions: vec![],
+            level: Level::default(),
+            advice: Advice { title: String::new(), why: String::new(), action: coach::Action::Assessment },
+            insights: vec![],
+            drum: crate::input::find_drum(),
+            drum_seen: 0,
+            index: None,
+            report: None,
+            gen_job: None,
+            toast: None,
+            now: 0,
+            cache: Default::default(),
+            tex: Default::default(),
+            charts: Default::default(),
+            patterns: Default::default(),
+            technique: Default::default(),
+            controller: Default::default(),
+            practice: Default::default(),
+            progress: Default::default(),
+            why: None,
+            typing: false,
+            nav_events: vec![],
+            simulated: false,
+            db,
+        };
+        app.load_sprites(ctx);
+        app.refresh();
+        app.start_index();
+        app
+    }
+
+    fn load_sprites(&mut self, ctx: &Context) {
+        macro_rules! sprites {
+            ($($n:literal),*) => { $( self.sprite_bytes(ctx, $n, include_bytes!(concat!("../../assets/wanko/", $n, ".png"))); )* };
+        }
+        sprites!(
+            "neutral", "neutral_wag", "excited", "excited_wag", "proud", "proud_wag", "concentrating", "concentrating_wag", "confused",
+            "confused_wag", "encouraging", "encouraging_wag", "sleepy", "sleepy_wag", "celebrating", "celebrating_wag", "drum_ready",
+            "drum_r", "drum_l"
+        );
+    }
+
+    fn sprite_bytes(&mut self, ctx: &Context, name: &str, b: &[u8]) {
+        if let Ok(i) = image::load_from_memory(b) {
+            let i = i.to_rgba8();
+            let c = ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i);
+            self.tex.insert(name.into(), ctx.load_texture(name, c, TextureOptions::NEAREST));
+        }
+    }
+
+    pub fn sprite(&self, n: &str) -> Option<TextureHandle> {
+        self.tex.get(n).cloned()
+    }
+
+    /// Reload everything derived from the database.
+    pub fn refresh(&mut self) {
+        self.lib = library::entries(&self.db, "WHERE kind IN ('native','converted','generated') ORDER BY stars").unwrap_or_default();
+        self.batch = training::list(&self.db).unwrap_or_default();
+        self.sessions = coach::sessions(&self.db, 200).unwrap_or_default();
+        self.level = coach::estimate_level(&self.db);
+        self.advice = coach::advise(&self.db);
+        self.insights = coach::insights(&coach::recent_hits(&self.db, 12).unwrap_or_default());
+        self.charts.dirty = true;
+        self.progress.dirty = true;
+    }
+
+    pub fn start_index(&mut self) {
+        if self.index.is_some() {
+            return;
+        }
+        let sources = self.st.sources.clone();
+        self.index = Some(Job::spawn(move |p| {
+            let mut db = Db::open_default()?;
+            let r = library::index(&mut db, &sources, p)?;
+            for s in sources.iter().filter(|s| s.enabled && s.kind == SourceKind::Lazer) {
+                *p.message.lock().unwrap() = "Reading your osu! plays".into();
+                if let Err(e) = coach::import_replays(&mut db, &s.path) {
+                    eprintln!("replays: {e:#}");
+                }
+            }
+            Ok(r)
+        }));
+    }
+
+    pub fn say(&mut self, s: impl Into<String>) {
+        self.toast = Some((s.into(), self.now));
+    }
+
+    pub fn save_settings(&mut self) {
+        if self.st != self.saved {
+            if let Err(e) = self.db.set("settings", &self.st) {
+                self.say(format!("Settings could not be saved: {e:#}"));
+            }
+            self.saved = self.st.clone();
+        }
+    }
+
+    // ---- playing -------------------------------------------------------------------------
+
+    pub fn start(&mut self, spec: PlaySpec, purpose: Purpose) {
+        self.engine.wake();
+        let mut p = Play::new(spec, &self.st, self.cache.clone());
+        p.simulated = self.simulated;
+        self.play = Some(p);
+        self.purpose = purpose;
+        self.interlude = false;
+    }
+
+    pub fn start_entry(&mut self, key: &str, tweak: impl FnOnce(PlaySpec) -> PlaySpec) {
+        let r = library::entry(&self.db, key).ok_or_else(|| anyhow::anyhow!("That chart is no longer in the library.")).and_then(|e| {
+            if e.audio.as_ref().is_some_and(|a| !a.exists()) {
+                anyhow::bail!("The song file is not available right now. Is its drive connected?");
+            }
+            plan::entry_spec(&e)
+        });
+        match r {
+            Ok(s) => self.start(tweak(s), Purpose::Free),
+            Err(e) => self.say(format!("{e:#}")),
+        }
+    }
+
+    pub fn start_assessment(&mut self) {
+        let (chart, parts) = crate::drill::assessment(92.0, self.st.dominant);
+        let mut s = PlaySpec::drill("First assessment", chart);
+        (s.parts, s.activity) = (parts, "Assessment".into());
+        self.start(s, Purpose::Assessment);
+    }
+
+    pub fn start_plan(&mut self, len: plan::Length) {
+        match plan::build(&self.db, len, training::now() as u64) {
+            Ok(p) => {
+                self.plan = Some(p);
+                self.interlude = true;
+            }
+            Err(e) => self.say(format!("{e:#}")),
+        }
+    }
+
+    pub fn make_batch(&mut self) {
+        // Offer different songs each time by avoiding the ones already in the set.
+        let avoid = self.batch.iter().filter_map(|b| self.db.get::<String>(&format!("source:{}", b.key))).collect();
+        match training::build_batch(&self.db, &self.level, &avoid) {
+            Ok(v) => {
+                self.say(format!("{} exercises ready.", v.len()));
+                self.practice.selected = 0;
+            }
+            Err(e) => self.say(format!("{e:#}")),
+        }
+        self.refresh();
+    }
+
+    pub fn act(&mut self, a: coach::Action) {
+        match a {
+            coach::Action::Assessment => self.start_assessment(),
+            coach::Action::MakeBatch => {
+                self.make_batch();
+                self.tab = Tab::Practice;
+            }
+            coach::Action::Training(k) => self.start_entry(&k, |s| s),
+            coach::Action::Pattern { colors, subdiv, bpm } => self.start(plan::pattern_spec(&colors, subdiv, bpm, 16), Purpose::Free),
+        }
+    }
+
+    /// Store a finished run once.
+    fn record(&mut self) {
+        let Some(p) = &mut self.play else { return };
+        if p.saved || p.finished().is_none() {
+            return;
+        }
+        p.saved = true;
+        let r = p.finished().unwrap();
+        if r.hits.is_empty() {
+            return;
+        }
+        let looped = p.spec.repeats != 1 || p.spec.section.is_some() || !r.complete;
+        let cfg = coach::Config {
+            aids: self.st.overlays_now().active(),
+            colors: if p.spec.colors == crate::simplify::Colors::Original { String::new() } else { p.spec.colors.label().into() },
+            scroll: self.st.approach_ms,
+            looped,
+        };
+        let s = coach::NewSession {
+            chart_key: &p.spec.key,
+            title: &p.spec.title,
+            activity: &p.spec.activity,
+            speed: p.speed,
+            config: cfg,
+            summary: r.summary.clone(),
+            // Recoloured or partial plays do not say much about the chart's rating.
+            stars: if looped || p.spec.colors != crate::simplify::Colors::Original { 0.0 } else { p.spec.stars },
+            started: p.started_at(),
+            hits: &r.hits,
+            simulated: p.simulated,
+        };
+        let done = self.purpose == Purpose::Assessment && r.complete && !p.simulated;
+        if let Err(e) = coach::save(&mut self.db, &s) {
+            self.toast = Some((format!("This run could not be saved: {e:#}"), self.now));
+        }
+        if done {
+            let _ = self.db.set("assessment_done", &true);
+        }
+        self.refresh();
+    }
+
+    fn after(&mut self, a: Ask) {
+        match a {
+            Ask::Leave => {
+                self.engine.stop();
+                self.play = None;
+                self.plan = None;
+                self.interlude = false;
+            }
+            Ask::Again => {
+                if let Some(p) = &mut self.play {
+                    p.speed = p.spec.speed;
+                    p.restart(&mut self.engine, &self.st);
+                }
+            }
+            Ask::LoopTrouble(a, b) => {
+                if let Some(p) = &self.play {
+                    let s = play::loop_spec(p.spec.clone(), a, b, 0.75);
+                    let purpose = self.purpose;
+                    self.start(s, purpose);
+                }
+            }
+            Ask::Continue => {
+                self.play = None;
+                if let Some(p) = &mut self.plan {
+                    p.at += 1;
+                    self.interlude = true;
+                }
+            }
+        }
+    }
+
+    // ---- input ---------------------------------------------------------------------------
+
+    /// Raw key or pad button, handled before the next frame is drawn. Returns true if consumed.
+    pub fn press(&mut self, b: Bind, ts: u64) -> bool {
+        self.now = self.now.max(ts);
+        if self.controller.capture(b, &mut self.st) {
+            return true;
+        }
+        let zone = self.st.zone_of(b);
+        if let Some(p) = &mut self.play {
+            if p.running() {
+                if let Some(z) = zone {
+                    if self.st.debounce_ms > 0.0 && self.controller.debounced(z, ts, self.st.debounce_ms) {
+                        return true;
+                    }
+                    p.press(z, ts, &mut self.engine, &self.st);
+                    return true;
+                }
+            }
+            if self.st.pause.contains(&b) {
+                p.pause_toggle(&mut self.engine);
+                return true;
+            }
+            if self.st.retry.contains(&b) && p.finished().is_none() {
+                p.restart(&mut self.engine, &self.st);
+                return true;
+            }
+        }
+        if self.typing {
+            return false;
+        }
+        if self.play.is_none() && self.tab == Tab::Controller && !self.interlude {
+            if let Some(z) = zone {
+                self.controller.strike(z, ts, &mut self.engine, &self.st);
+                return true;
+            }
+        }
+        if self.play.is_none() && self.technique.listen(zone, ts, &mut self.engine, &self.st) {
+            return true;
+        }
+        // Everywhere else the drum works the menus: rims move, centre chooses.
+        if let Some(z) = zone {
+            use crate::judge::Zone::*;
+            let ev = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            self.nav_events.push(match z {
+                LeftKa => ev(Key::Tab, Modifiers::SHIFT),
+                RightKa => ev(Key::Tab, Modifiers::NONE),
+                LeftDon | RightDon => ev(Key::Enter, Modifiers::NONE),
+            });
+            return true;
+        }
+        if self.st.pause.contains(&b) && self.play.is_none() {
+            if self.why.is_some() {
+                self.why = None;
+                self.engine.stop();
+            } else if self.interlude {
+                (self.interlude, self.plan) = (false, None);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// True while frames must be paced for play rather than drawn on demand.
+    pub fn realtime(&self) -> bool {
+        self.play.as_ref().is_some_and(|p| p.running() || p.loading()) || self.controller.calibrating() || self.why.as_ref().is_some_and(|w| w.playing)
+    }
+
+    // ---- frame ---------------------------------------------------------------------------
+
+    pub fn frame(&mut self, ui: &mut Ui, now: u64) {
+        self.now = now;
+        let ctx = ui.ctx().clone();
+        if let Some(j) = &self.index {
+            if let Ok(r) = j.rx.try_recv() {
+                self.index = None;
+                match r {
+                    Ok(r) => self.report = Some(r),
+                    Err(e) => self.say(format!("The library scan failed: {e:#}")),
+                }
+                self.refresh();
+            } else {
+                ctx.request_repaint_after_secs(0.1);
+            }
+        }
+        if let Some(j) = &self.gen_job {
+            if let Ok(r) = j.rx.try_recv() {
+                self.gen_job = None;
+                match r {
+                    Ok(k) => {
+                        self.say("Your generated chart is ready.");
+                        self.refresh();
+                        self.charts.open(&k);
+                    }
+                    Err(e) => self.say(format!("No chart was made: {e:#}")),
+                }
+            } else {
+                ctx.request_repaint_after_secs(0.15);
+            }
+        }
+        if now.saturating_sub(self.drum_seen) > 3_000_000_000 {
+            self.drum_seen = now;
+            self.drum = crate::input::find_drum();
+        }
+        self.typing = ctx.memory(|m| m.focused().is_some()) && ctx.text_edit_focused();
+
+        if let Some(mut p) = self.play.take() {
+            p.update(&mut self.engine, &self.st, now);
+            let has_next = self.purpose == Purpose::Plan && self.plan.as_ref().is_some_and(|p| p.at + 1 < p.steps.len());
+            let tex = &self.tex;
+            CentralPanel::default().frame(Frame::new().fill(PAPER)).show(ui, |ui| {
+                p.ui(ui, &mut self.st, &mut self.engine, now, &|n| tex.get(n).cloned(), has_next);
+            });
+            let ask = p.ask();
+            self.play = Some(p);
+            self.record();
+            if let Some(a) = ask {
+                self.after(a);
+                ctx.request_repaint();
+            }
+            self.toast_ui(&ctx);
+            if self.play.as_ref().is_some_and(|p| p.finished().is_some()) {
+                self.save_settings();
+            }
+            return;
+        }
+        self.engine.idle();
+        self.nav(ui);
+        CentralPanel::default().frame(Frame::new().fill(PAPER)).show(ui, |ui| {
+            let r = ui.max_rect();
+            hemp(ui.painter(), r, 46.0, SHADE.gamma_multiply(0.33));
+            let w = r.width().min(1220.0) - 40.0;
+            let inner = Rect::from_min_max(pos2(r.center().x - w / 2.0, r.top() + 14.0), pos2(r.center().x + w / 2.0, r.bottom() - 10.0));
+            let mut ui = ui.new_child(UiBuilder::new().max_rect(inner));
+            if self.why.is_some() {
+                why::show(self, &mut ui);
+            } else if self.interlude {
+                practice::interlude(self, &mut ui);
+            } else {
+                match self.tab {
+                    Tab::Home => home::show(self, &mut ui),
+                    Tab::Practice => practice::show(self, &mut ui),
+                    Tab::Charts => charts::show(self, &mut ui),
+                    Tab::Patterns => patterns::show(self, &mut ui),
+                    Tab::Technique => technique::show(self, &mut ui),
+                    Tab::Progress => progress::show(self, &mut ui),
+                    Tab::Controller => controller::show(self, &mut ui),
+                    Tab::Settings => settings::show(self, &mut ui),
+                }
+            }
+        });
+        self.toast_ui(&ctx);
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.save_settings();
+        }
+    }
+
+    /// Navigation as a noren: split cloth panels hanging from a rod.
+    fn nav(&mut self, ui: &mut Ui) {
+        Panel::top("noren").exact_size(66.0).frame(Frame::new().fill(PAPER)).show_separator_line(false).show(ui, |ui| {
+            let r = ui.max_rect();
+            let p = ui.painter().clone();
+            let rod = Rect::from_min_size(r.min, vec2(r.width(), 9.0));
+            p.rect_filled(rod, 0.0, Color32::from_rgb(0x8A, 0x5A, 0x34));
+            p.rect_filled(Rect::from_min_size(rod.min, vec2(r.width(), 3.0)), 0.0, Color32::from_rgb(0xB8, 0x82, 0x50));
+            let w = (r.width().min(1220.0) - 40.0) / TABS.len() as f32;
+            let x0 = r.center().x - w * TABS.len() as f32 / 2.0;
+            for (i, (tab, kanji, name)) in TABS.iter().enumerate() {
+                let on = self.tab == *tab;
+                let q = Rect::from_min_size(pos2(x0 + i as f32 * w + 1.5, r.top() + 7.0), vec2(w - 3.0, 53.0));
+                let resp = ui.interact(q, Id::unique(("tab", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                let drop = if on { 5.0 } else if resp.hovered() { 3.0 } else { 0.0 };
+                let cloth = Rect::from_min_max(q.min, q.max + vec2(0.0, drop - 3.0));
+                let fill = if on { RED } else { INDIGO };
+                p.rect_filled(cloth.translate(vec2(2.0, 2.0)), 0.0, INK.gamma_multiply(0.18));
+                p.rect_filled(cloth, 0.0, fill);
+                p.hline(cloth.x_range(), cloth.bottom() - 4.0, Stroke::new(1.5, if on { GOLD } else { PAPER.gamma_multiply(0.35) }));
+                for k in 0..3 {
+                    let x = cloth.left() + cloth.width() * (0.2 + 0.3 * k as f32);
+                    p.rect_filled(Rect::from_center_size(pos2(x, r.top() + 5.0), vec2(7.0, 11.0)), 0.0, fill);
+                }
+                p.text(cloth.center() + vec2(0.0, -9.0), Align2::CENTER_CENTER, kanji, px(20.0), PAPER);
+                p.text(cloth.center() + vec2(0.0, 11.0), Align2::CENTER_CENTER, name, body(12.5), PAPER);
+                if resp.has_focus() {
+                    p.rect_stroke(cloth.shrink(2.0), 0.0, Stroke::new(2.0, GOLD), StrokeKind::Inside);
+                }
+                if resp.clicked() {
+                    self.tab = *tab;
+                    self.why = None;
+                    self.interlude = false;
+                    self.plan = None;
+                    self.engine.stop();
+                }
+            }
+        });
+    }
+
+    fn toast_ui(&mut self, ctx: &Context) {
+        let Some((s, t)) = self.toast.clone() else { return };
+        let age = self.now.saturating_sub(t) as f32 / 1e9;
+        if age > 6.0 {
+            self.toast = None;
+            return;
+        }
+        Area::new(Id::unique("toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -22.0)).order(Order::Tooltip).show(ctx, |ui| {
+            Frame::new().fill(NIGHT).stroke(Stroke::new(2.0, GOLD)).inner_margin(Margin::symmetric(18, 10)).show(ui, |ui| {
+                ui.set_max_width(700.0);
+                ui.label(RichText::new(s).color(PAPER).font(body(15.0)));
+            });
+        });
+        ctx.request_repaint_after_secs(0.5);
+    }
+
+    pub fn add_source(&mut self, path: std::path::PathBuf) {
+        if !path.exists() {
+            return self.say(format!("{} does not exist.", path.display()));
+        }
+        let kind = if path.join("client.realm").is_file() { SourceKind::Lazer } else { SourceKind::Folder };
+        if !self.st.sources.iter().any(|s| s.path == path) {
+            self.st.sources.push(Source { kind, path, enabled: true });
+        }
+        self.start_index();
+    }
+
+    /// Wanko with a wagging tail.
+    pub fn wanko(&self, ui: &mut Ui, mood: &str, k: f32) {
+        if !self.st.mascot {
+            return;
+        }
+        let wag = !self.st.reduced_motion && (self.now / 380_000_000) % 2 == 0;
+        let n = if wag { format!("{mood}_wag") } else { mood.to_string() };
+        if let Some(t) = self.sprite(&n).or_else(|| self.sprite(mood)) {
+            ui.add(Image::new((t.id(), vec2(100.0, 92.0) * k)));
+        }
+        if !self.st.reduced_motion {
+            ui.ctx().request_repaint_after_secs(0.2);
+        }
+    }
+
+    pub fn bubble(&self, ui: &mut Ui, text: &str) {
+        if !self.st.mascot || !self.st.mascot_talk {
+            return;
+        }
+        let r = Frame::new().fill(CARD).stroke(Stroke::new(2.0, INDIGO)).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
+            ui.label(RichText::new(text).font(body(14.5)));
+        });
+        let b = r.response.rect;
+        let a = pos2(b.center().x - 6.0, b.bottom());
+        ui.painter().add(Shape::convex_polygon(vec![a + vec2(-9.0, -1.0), a + vec2(9.0, -1.0), a + vec2(2.0, 11.0)], CARD, Stroke::NONE));
+        ui.painter().line_segment([a + vec2(-9.0, 0.0), a + vec2(2.0, 11.0)], Stroke::new(2.0, INDIGO));
+        ui.painter().line_segment([a + vec2(9.0, 0.0), a + vec2(2.0, 11.0)], Stroke::new(2.0, INDIGO));
+    }
+}
