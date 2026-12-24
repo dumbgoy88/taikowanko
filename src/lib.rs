@@ -9,6 +9,7 @@ pub mod difficulty;
 pub mod drill;
 pub mod encyclopedia;
 pub mod export;
+pub mod history;
 pub mod input;
 pub mod judge;
 pub mod library;

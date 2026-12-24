@@ -43,7 +43,7 @@ sudo pacman -S --needed rust sdl3 rubberband sqlite ffmpeg pkgconf
 | My Charts | Every installed chart: contents, hard spots with reasons, easier versions, *Why these notes?*, local songs, chart generation |
 | Pattern Library | 36 patterns with counting, hands, animation, common mistakes and examples from your charts |
 | Technique | 12 short lessons: setup, grip, rebound, zones, sticking |
-| Progress | Level over time, what your playing shows, weakest groups, timing |
+| Progress | *Lately*: level, what your playing shows, weakest groups, timing. *Since the start*: every month, then against now, the same song first and latest |
 | Controller | Drum test, double and crossed triggers, calibration, bindings |
 | Settings | Lane, 11 separate visual aids, judging, sound, Wanko |
 

@@ -82,6 +82,10 @@ pub fn run(a: &[String], player: &str) -> Result<()> {
         }
         "technique" => app.tab = Tab::Technique,
         "progress" => app.tab = Tab::Progress,
+        "progress-all" => {
+            app.tab = Tab::Progress;
+            app.progress.everything = true;
+        }
         "controller" => {
             app.tab = Tab::Controller;
             lane = true;

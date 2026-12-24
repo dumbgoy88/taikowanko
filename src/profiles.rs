@@ -93,7 +93,7 @@ impl Profiles {
                             Ok((r.get::<_, i64>(0)? as usize, r.get(1)?))
                         })
                         .unwrap_or_default();
-                    let rated = coach::sessions(&db, 60).is_ok_and(|s| !coach::level_history(&s).is_empty());
+                    let rated = coach::rated(&db, 60).is_ok_and(|s| !coach::level_history(&s).is_empty());
                     let stars = rated.then(|| coach::estimate_level(&db).stars);
                     Player { name: self.name(&id, &db), sessions, last, stars, id }
                 }

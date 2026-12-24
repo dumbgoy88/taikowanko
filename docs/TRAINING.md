@@ -69,6 +69,22 @@ pass on notes hit in the right colour (93, 93, 90, 88%), because reading and zon
 they teach. Exercises 5 and 6 pass on accuracy (87, 85%), where an OK counts half. Loops, slower
 speeds and single-note versions are practice and do not count as passes.
 
+## Then and now
+
+Every session is kept for good, note by note. *Progress → Since the start* sets the latest 30 days against
+the first 30, or against the 30 before. A shorter history is split into halves; it takes a week to begin.
+
+- Songs get harder as you improve, so plain averages hide progress. *Notes hit*, *Don and Ka mixed up* and
+  *Timing spread* only compare notes with similar spacing and the same kind of colour change, 150 or more
+  on each side, from at least three whole songs each. Hits count within 80 ms whatever the chart allows.
+- Timing spread is measured around each session's own average, so a new audio offset is not progress.
+- A change is only called one when it is statistically clear and at least 3 points (2 for colours) or 3 ms.
+  Notes of one song resemble each other, so three of them count as one.
+- *Fastest groups* is the highest speed at which 85% of the notes were hit over eight groups that change
+  colour, drills included. Slower than before only counts if the old speed was tried again.
+
+What to practise next still depends on recent playing alone.
+
 ## Colour runs
 
 Seven 8th notes that keep changing colour: `DDKKDDK`, `KKDDKKD`, `DKDDKDD`, `KDKKDKK`. Sessions use

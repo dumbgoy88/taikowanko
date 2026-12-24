@@ -18,7 +18,7 @@ env TAIKOWANKO_DATA=/tmp/tw taikowanko shot play out.png 1280x820 22   # after 2
 ```
 
 Scenes: `home practice charts why patterns pattern:DDK pattern:DDD:t technique "lesson:Let it bounce"
-progress controller settings interlude assessment play clean notation don runs loop pause results
+progress progress-all controller settings interlude assessment play clean notation don runs loop pause results
 assessment-results reading simplify nav plans players manage handover ladder
 ladder-results sides recall recall-results rest nap pass-results`.
 `handover` adds a friend, plays as them, switches back and fails if any result changed hands; it writes,

@@ -8,6 +8,7 @@ realm, chart, osr      read osu! files          (no writing, no UI)
 pattern, analyze       groups, statistics, hard spots
 simplify, training     easier versions, the practice set
 judge, coach, plan     judging, feedback, sessions
+history                everything since the start, then against now
 audio, music           transport and clock, onsets and tempo
 library, db, profiles  index, storage, players
 mapgen, export         generator subprocess, .osz
@@ -51,7 +52,8 @@ stretching, song analysis, generation. Workers open their own database connectio
 
 `~/.local/share/taikowanko/taikowanko.sqlite`, versioned with `PRAGMA user_version`. `charts` is a
 cache and can be rebuilt; `sessions` and `hits` are the history. Scripted runs are stored with
-`simulated = 1` and never counted.
+`simulated = 1` and never counted. Nothing deletes from `sessions` or `hits`. The long view keeps a small
+summary of each session in memory, made a few milliseconds per frame when it is first opened.
 
 That file belongs to the first player. Others have the same thing in `profiles/p2/`, `profiles/p3/` and
 so on, with their name inside the database. Chart files in `charts/` are named by content and shared.

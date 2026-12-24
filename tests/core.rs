@@ -1053,3 +1053,133 @@ fn an_old_pass_is_never_forgotten() {
     assert!(coach::sessions(&db, 200).unwrap().iter().all(|s| s.chart_key != "k"));
     assert_eq!(best(&db, &t), was);
 }
+
+// ---- the long view ---------------------------------------------------------------------------
+
+mod long_view {
+    use super::*;
+    use std::collections::HashMap;
+    use taikowanko::history::{self, Against, Digest, Trend, View, periods};
+
+    const DAY: i64 = 86_400;
+    /// Noon in the middle of a month, so that no time zone moves a session to another month.
+    const START: i64 = 1_768_478_400; // 15 January 2026
+
+    /// One song on a given day: every `slip`th note missed, timing spread scaled by `loose`.
+    fn song(db: &mut Db, day: i64, c: &Chart, key: &str, stars: f64, slip: usize, loose: f64) {
+        let (h, j) = perform(c, |i, _, _, _| (i % slip != 0).then_some((wobble(i) * loose, true)));
+        let summary = coach::summarize(&h, &j);
+        coach::save(db, &NewSession { chart_key: key, title: key, activity: "Song", speed: 1.0, config: Default::default(), summary, stars, started: START + day * DAY, hits: &h, simulated: false }).unwrap();
+    }
+
+    fn view(db: &Db, a: Against) -> View {
+        let s = coach::sessions(db, usize::MAX).unwrap();
+        let d: HashMap<i64, Digest> = s.iter().map(|s| (s.id, Digest::of(s, &coach::session_hits(db, s.id).unwrap()))).collect();
+        View::new(&s, &history::days(db).unwrap(), &d, a)
+    }
+
+    fn trend(v: &View, what: &str) -> Trend {
+        v.changes.iter().find(|c| c.what == what).unwrap_or_else(|| panic!("{what} in {:?}", v.changes)).trend
+    }
+
+    #[test]
+    fn then_and_now_never_overlap() {
+        assert_eq!(periods(0, 6 * DAY, Against::Start), None);
+        for days in [7, 20, 60, 400] {
+            for a in [Against::Start, Against::MonthBefore] {
+                let (then, now) = periods(0, days * DAY, a).unwrap();
+                assert!(then.0 < then.1 && then.1 <= now.0 && now.1 == days * DAY + 1, "{days} {then:?} {now:?}");
+                assert!(then.0 >= 0 || a == Against::MonthBefore);
+                assert!(then.1 - then.0 <= 30 * DAY && then.1 - then.0 == now.1 - now.0);
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_too_old_to_be_seen() {
+        let mut db = Db::memory().unwrap();
+        let c = busy();
+        (0..260).for_each(|d| song(&mut db, d, &c, "k", 2.0, 9, 1.0));
+        let v = view(&db, Against::Start);
+        assert_eq!((v.line.len(), v.days, v.notes), (260, 260, 260 * c.notes.len()));
+        assert_eq!((v.months.len(), v.months[0].name.as_str(), v.months[9].name.as_str()), (10, "October 2026", "January 2026"));
+        assert_eq!((v.again[0].plays, v.again[0].first.0.as_str()), (260, "15 January"));
+        assert!(v.two_views && v.changes.iter().all(|c| c.trend == Trend::Same), "{:?}", v.changes);
+        assert!((v.months[0].level.unwrap() - coach::estimate_level(&db).stars).abs() < 1e-6, "one level everywhere");
+    }
+
+    #[test]
+    fn progress_is_found_and_so_is_rust() {
+        let run = |a: (usize, f64), b: (usize, f64)| {
+            let mut db = Db::memory().unwrap();
+            (0..8).for_each(|d| song(&mut db, d, &busy(), "k", 2.0, a.0, a.1));
+            (50..58).for_each(|d| song(&mut db, d, &busy(), "k", 2.0, b.0, b.1));
+            view(&db, Against::Start)
+        };
+        let v = run((4, 6.0), (30, 1.0));
+        assert_eq!((trend(&v, "Notes hit"), trend(&v, "Timing spread"), trend(&v, "Working level")), (Trend::Better, Trend::Better, Trend::Better), "{:?}", v.changes);
+        // Three quarters of the notes were hit then, so no speed held; now it does.
+        assert_eq!(trend(&v, "Fastest groups of 3 or 4"), Trend::Better, "{:?}", v.changes);
+        assert_eq!(v.remark().0, "proud");
+        let v = run((30, 1.0), (4, 6.0));
+        assert_eq!((trend(&v, "Notes hit"), trend(&v, "Timing spread"), trend(&v, "Fastest groups of 3 or 4")), (Trend::Worse, Trend::Worse, Trend::Worse), "{:?}", v.changes);
+        assert_eq!(v.remark().0, "encouraging");
+    }
+
+    #[test]
+    fn harder_songs_do_not_look_like_a_step_back() {
+        // The same hands: slow notes all hit, fast ones missed now and then. Later songs have more fast ones.
+        let bars = |b: &str| drill_chart("c", 120.0, bars_to_notes(&vec![b; 40], 120.0, 0.0));
+        let (easy, hard) = (bars("D---D---DDD-K---"), bars("DDD-DDD-DDD-K---"));
+        let mut db = Db::memory().unwrap();
+        for d in (0..6).chain(50..56) {
+            let c = if d < 6 { &easy } else { &hard };
+            let (h, j) = perform(c, |i, _, g, _| (g.len() == 1 || i % 3 != 0).then_some((wobble(i), true)));
+            let summary = coach::summarize(&h, &j);
+            coach::save(&mut db, &NewSession { chart_key: "k", title: "k", activity: "Song", speed: 1.0, config: Default::default(), summary, stars: 2.0, started: START + d * DAY, hits: &h, simulated: false }).unwrap();
+        }
+        let raw: Vec<f64> = coach::sessions(&db, 99).unwrap().iter().map(|s| s.summary.accuracy).collect();
+        assert!(raw[0] < raw[11] - 0.05, "the raw numbers did fall: {raw:?}");
+        assert_ne!(trend(&view(&db, Against::Start), "Notes hit"), Trend::Worse);
+    }
+
+    #[test]
+    fn a_single_evening_proves_nothing() {
+        let mut db = Db::memory().unwrap();
+        song(&mut db, 0, &busy(), "k", 2.0, 4, 6.0);
+        assert!(view(&db, Against::Start).changes.is_empty());
+        song(&mut db, 30, &busy(), "k", 2.0, 40, 1.0);
+        let v = view(&db, Against::Start);
+        assert!(["Notes hit", "Timing spread", "Working level"].iter().all(|w| trend(&v, w) == Trend::Open), "{:?}", v.changes);
+        // Two months off: no month before, but the start is still there.
+        song(&mut db, 100, &busy(), "k", 2.0, 40, 1.0);
+        let v = view(&db, Against::MonthBefore);
+        assert!(v.changes.is_empty() && !v.now.is_empty() && v.then.is_empty());
+        assert_eq!(view(&Db::memory().unwrap(), Against::Start), View::default());
+    }
+
+    #[test]
+    fn a_new_sound_offset_is_not_steadier_timing() {
+        let mut db = Db::memory().unwrap();
+        for d in (0..6).chain(50..56) {
+            let late = if d < 6 { 35.0 } else { 0.0 };
+            let (h, j) = perform(&busy(), |i, _, _, _| Some((wobble(i) + late, true)));
+            let summary = coach::summarize(&h, &j);
+            coach::save(&mut db, &NewSession { chart_key: "k", title: "k", activity: "Song", speed: 1.0, config: Default::default(), summary, stars: 2.0, started: START + d * DAY, hits: &h, simulated: false }).unwrap();
+        }
+        assert_eq!(trend(&view(&db, Against::Start), "Timing spread"), Trend::Same);
+    }
+
+    #[test]
+    fn a_long_stretch_of_drills_does_not_reset_the_level() {
+        let mut db = Db::memory().unwrap();
+        (0..10).for_each(|d| song(&mut db, d, &busy(), "k", 3.0, 30, 1.0));
+        let before = coach::estimate_level(&db).stars;
+        assert!(before > 2.5);
+        (10..90).for_each(|d| song(&mut db, d, &busy(), "drill:x", 0.0, 9, 1.0));
+        assert_eq!(coach::estimate_level(&db).stars, before);
+        let (h, _) = perform(&busy(), |i, _, _, _| Some((wobble(i), true)));
+        coach::save(&mut db, &NewSession { chart_key: "a", title: "a", activity: "Assessment", speed: 1.0, config: Default::default(), summary: Default::default(), stars: 0.0, started: START - DAY, hits: &h, simulated: false }).unwrap();
+        assert_eq!(coach::last_assessment(&db).unwrap().map(|s| s.started), Some(START - DAY));
+    }
+}

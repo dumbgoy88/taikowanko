@@ -1,6 +1,6 @@
 # Progress
 
-State on 24 December 2026: version 0.3.0, with players, runs that follow the player, and next-day recall. All five phases are in place.
+State on 24 December 2026: version 0.4.0, with players, runs that follow the player, next-day recall, and a view of everything since the start. All five phases are in place.
 
 ## Works, and how it was checked
 
@@ -18,7 +18,8 @@ State on 24 December 2026: version 0.3.0, with players, runs that follow the pla
 | Whole flow | assessment, song, loop and results played by a scripted player through the real input path |
 | Players | real screens driven by a script on a copy of real data: add a friend, play, switch back with the drum; the first player's level, sessions and advice were unchanged |
 | Colour runs, recall | tempo rules, next-day clock and stopping tested with scripted results; played through by a scripted player. Not yet played on the drum |
-| Tests | 77 automated tests on synthetic data |
+| Then and now | made-up histories with known progress, rust, harder songs and a new audio offset; 1,005 made-up sessions on screen. Real data is still too young to compare |
+| Tests | 84 automated tests on synthetic data |
 | Independent review | Codex reviewed timing, judging, statistics and file handling; all 20 findings were confirmed and fixed |
 
 ## Not verified
@@ -44,7 +45,6 @@ State on 24 December 2026: version 0.3.0, with players, runs that follow the pla
 ## Ideas for later
 
 - Follow a chart's own scroll speed as an option, to prepare for osu!.
-- Compare recordings of the same exercise over weeks.
 - A second practice set at the next level, once this one is passed (the app already offers it).
 - TJA import.
 

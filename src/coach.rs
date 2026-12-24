@@ -195,7 +195,7 @@ fn pct(x: f64) -> String {
 }
 
 /// Spacing bucket: notes are only compared with notes that leave the hands similar time.
-fn bucket(gap: f64) -> i32 {
+pub(crate) fn bucket(gap: f64) -> i32 {
     (gap.clamp(40.0, 2000.0).ln() / 1.35f64.ln()).round() as i32
 }
 
@@ -503,6 +503,16 @@ pub fn sessions(db: &Db, limit: usize) -> Result<Vec<Session>> {
     query(db, "1", &[&(limit as i64)])
 }
 
+/// Plays that say something about the working level, however many drills lie between them.
+pub fn rated(db: &Db, limit: usize) -> Result<Vec<Session>> {
+    query(db, "stars>0.3 AND speed>0.95", &[&(limit as i64)])
+}
+
+/// The latest whole assessment, however long ago.
+pub fn last_assessment(db: &Db) -> Result<Option<Session>> {
+    Ok(query(db, "activity='Assessment'", &[&1i64])?.pop())
+}
+
 /// Every play of one chart, however long ago.
 pub fn sessions_of(db: &Db, chart_key: &str) -> Result<Vec<Session>> {
     query(db, "chart_key=?2", &[&-1i64, &chart_key])
@@ -619,11 +629,16 @@ pub fn level_history<'a>(newest_first: &'a [Session]) -> Vec<(f64, f64, &'a Sess
     out
 }
 
+/// The level in the range that songs and exercises are chosen from.
+pub fn shown(level: f64) -> f64 {
+    level.clamp(0.8, 6.0)
+}
+
 pub fn estimate_level(db: &Db) -> Level {
     let mut lv = Level::default();
-    let ss = sessions(db, 60).unwrap_or_default();
+    let ss = rated(db, 60).unwrap_or_default();
     if let Some(h) = level_history(&ss).last() {
-        lv.stars = h.1.clamp(0.8, 6.0);
+        lv.stars = shown(h.1);
     }
     lv.nps = 1.3 + (lv.stars - 1.0).max(0.0) * 1.45;
     if let Ok(h) = recent_hits(db, 25) {

@@ -110,6 +110,8 @@ pub struct App {
     pub lib: Vec<Entry>,
     pub batch: Vec<Exercise>,
     pub sessions: Vec<Session>,
+    /// The latest whole songs and exercises, which is what the level is made of.
+    pub rated: Vec<Session>,
     pub level: Level,
     pub advice: Advice,
     pub insights: Vec<Insight>,
@@ -184,6 +186,7 @@ impl App {
             lib: vec![],
             batch: vec![],
             sessions: vec![],
+            rated: vec![],
             level: Level::default(),
             advice: Advice { title: String::new(), why: String::new(), action: coach::Action::Assessment },
             insights: vec![],
@@ -298,6 +301,7 @@ impl App {
         self.lib = library::entries(&self.db, "WHERE kind IN ('native','converted','generated') ORDER BY stars").unwrap_or_default();
         self.batch = training::list(&self.db).unwrap_or_default();
         self.sessions = coach::sessions(&self.db, 200).unwrap_or_default();
+        self.rated = coach::rated(&self.db, 200).unwrap_or_default();
         self.level = coach::estimate_level(&self.db);
         self.runs = runs::memory(&self.db);
         self.best = self.batch.iter().map(|t| (t.key.clone(), training::best(&self.db, t))).collect();

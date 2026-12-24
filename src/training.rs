@@ -437,9 +437,7 @@ pub fn placement(h: &[crate::coach::Hit]) -> Placement {
 /// Build the set. `shift` moves every target range, e.g. +0.2 for the next set.
 pub fn build_batch(db: &Db, level: &Level, avoid: &HashSet<String>) -> Result<Vec<Exercise>> {
     // Follow the player: a level around 1.8 uses the ranges as written.
-    let place = crate::coach::sessions(db, 200)?
-        .into_iter()
-        .find(|s| s.activity == "Assessment")
+    let place = crate::coach::last_assessment(db)?
         .and_then(|s| crate::coach::session_hits(db, s.id).ok())
         .map(|h| placement(&h))
         .unwrap_or_default();
