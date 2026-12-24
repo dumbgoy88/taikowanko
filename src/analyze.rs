@@ -5,7 +5,7 @@ use crate::pattern::{self, Group, Subdiv, groups, tempo_fold};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the meaning of any stored statistic changes; cached rows are then recomputed.
-pub const STATS_VERSION: u32 = 2;
+pub const STATS_VERSION: u32 = 3;
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Stats {
@@ -34,6 +34,8 @@ pub struct Stats {
     pub color_change: f64,
     /// Bursts of 3, 4, 5, 6, 7, 8+ notes.
     pub bursts: [usize; 6],
+    /// The same sizes at 8th-note spacing. Below ~2.4 stars these are what "groups" look like.
+    pub eighth_groups: [usize; 6],
     pub longest_burst: usize,
     pub fastest_burst_ms: f64,
     pub triplet_groups: usize,
@@ -119,6 +121,9 @@ pub fn stats(c: &Chart) -> Stats {
         }
         if g.len >= 3 && g.subdiv == Subdiv::Triplet {
             s.triplet_groups += 1;
+        }
+        if g.len >= 3 && g.subdiv == Subdiv::Eighth {
+            s.eighth_groups[(g.len - 3).min(5)] += 1;
         }
         if g.is_burst() {
             s.bursts[(g.len - 3).min(5)] += 1;

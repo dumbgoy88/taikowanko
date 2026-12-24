@@ -77,7 +77,8 @@ impl Rhythm {
 pub struct Recipe {
     pub rhythm: Rhythm,
     pub colors: Colors,
-    /// 0..=4: in this many measures out of four, thin the weaker notes out.
+    /// 0..=4: in this many bars out of four, drop off-beat notes. 5..=8: additionally keep only the
+    /// strongest beats in (thin - 4) bars out of four. Bursts are never thinned.
     pub thin: u8,
     /// Hold bursts back at the start and let them become more frequent.
     pub gradual: bool,
@@ -219,8 +220,8 @@ pub fn simplify(src: &Chart, r: &Recipe) -> Chart {
                 // Which bars are thinned repeats every four bars, so repeated phrases stay alike.
                 let slot = [3, 1, 2, 0][bar_of(n[i].time) % 4];
                 if keep[i] && !burst_member[i] && slot < r.thin as usize {
-                    let limit = if r.rhythm == Rhythm::Beats { 4.0 } else { 3.0 };
-                    keep[i] = w[i] >= limit;
+                    let strong_only = r.rhythm == Rhythm::Beats || slot + 4 < r.thin as usize;
+                    keep[i] = w[i] >= if strong_only { 4.0 } else { 3.0 };
                 }
             }
         }
