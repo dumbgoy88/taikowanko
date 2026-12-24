@@ -37,7 +37,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         return;
                     }
                     for (i, t) in app.batch.clone().iter().enumerate() {
-                        let best = app.sessions.iter().filter(|s| s.chart_key == t.key && s.counts()).map(|s| crate::training::score(t.slot, &s.summary)).fold(0.0, f64::max);
+                        let best = app.best.get(&t.key).copied().unwrap_or(0.0);
                         if row(ui, app, i, t, best) {
                             app.practice.selected = i;
                         }
@@ -57,8 +57,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             let s = plan::reading_spec(app.now, 80.0, 12);
                             app.start(s, Purpose::Free);
                         }
-                        if button(ui, "Colour runs", Btn::Plain).on_hover_text("8th-note runs that grow longer and keep changing colour.").clicked() {
-                            app.start(plan::runs_spec(80.0), Purpose::Free);
+                        if button(ui, "Colour runs", Btn::Plain).on_hover_text("Seven notes that keep changing colour. The tempo follows how you do, and it stops by itself.").clicked() {
+                            let s = crate::runs::ladder_spec(&app.db, app.now, 6);
+                            app.start(s, Purpose::Free);
+                        }
+                        if button(ui, "Both sides", Btn::Plain).on_hover_text("Taking turns between the left and right half of the drum.").clicked() {
+                            let s = plan::sides_spec(plan::sides_bpm(&app.db));
+                            app.start(s, Purpose::Free);
                         }
                         if button(ui, "Getting back in", Btn::Plain).on_hover_text("Practise letting go of a mess and re-entering.").clicked() {
                             app.st.overlays.recovery = true;
@@ -112,8 +117,11 @@ fn row(ui: &mut Ui, app: &App, i: usize, t: &crate::training::Exercise, best: f6
     p.text(r.left_center() + vec2(20.0, 0.0), Align2::CENTER_CENTER, t.slot, px(24.0), PAPER);
     p.text(r.left_top() + vec2(50.0, 6.0), Align2::LEFT_TOP, &t.info.focus, bold(15.0), INK);
     let song = t.info.original.split(" [").next().unwrap_or("");
-    p.with_clip_rect(Rect::from_min_max(r.min, r.max - vec2(96.0, 0.0))).text(r.left_top() + vec2(50.0, 27.0), Align2::LEFT_TOP, song, body(13.0), MUTED);
+    p.with_clip_rect(Rect::from_min_max(r.min, r.max - vec2(if best >= crate::training::pass_mark(t.slot) && app.st.mascot { 136.0 } else { 96.0 }, 0.0))).text(r.left_top() + vec2(50.0, 27.0), Align2::LEFT_TOP, song, body(13.0), MUTED);
     p.text(r.right_top() + vec2(-10.0, 6.0), Align2::RIGHT_TOP, format!("★{:.2}", t.info.measured), bold(14.5), INK);
+    if best >= crate::training::pass_mark(t.slot) && app.st.mascot {
+        super::mascot::stamp(&p, r.right_center() + vec2(-112.0, 0.0), 44.0, 0.0, true, &|n| app.sprite(n));
+    }
     let (s, c) = if best >= crate::training::pass_mark(t.slot) { (format!("{:.0}% passed", best * 100.0), GREEN) } else if best > 0.0 { (format!("best {:.0}%", best * 100.0), MUTED) } else { ("new".into(), RED) };
     p.text(r.right_top() + vec2(-10.0, 27.0), Align2::RIGHT_TOP, s, body(13.0), c);
     if resp.has_focus() {
@@ -218,22 +226,37 @@ pub fn interlude(app: &mut App, ui: &mut Ui) {
         (app.interlude, app.plan) = (false, None);
         return;
     };
-    let rest = p.at > 0 && p.steps[p.at - 1].rest_after;
+    let rest = p.at > 0 && p.steps[p.at - 1].rest_after && !p.skipped.contains(&(p.at - 1));
     ui.add_space(16.0);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(270.0);
-            if rest {
-                app.bubble(ui, "Shake out your hands for a moment. No rush.");
+            if !rest {
+                ui.add_space(12.0);
+                app.wanko(ui, if p.at == 0 { "excited" } else { "neutral" }, 2.4);
+                return;
             }
-            ui.add_space(12.0);
-            app.wanko(ui, if rest { "sleepy" } else if p.at == 0 { "excited" } else { "encouraging" }, 2.4);
+            app.bubble(ui, "I brought a towel. Mostly for me.");
+            if app.st.mascot {
+                let t = ui.input(|i| i.time);
+                let from = app.rest.filter(|r| r.0 == p.at).map(|r| r.1).unwrap_or(t);
+                app.rest = Some((p.at, from));
+                let (n, next) = super::mascot::scene(&super::mascot::TOWEL, t - from, app.st.reduced_motion);
+                let (r, _) = ui.allocate_exact_size(super::mascot::SIZE * 2.4, Sense::hover());
+                super::mascot::paint(ui.painter(), r, n, &|n| app.sprite(n));
+                if next.is_finite() {
+                    ui.ctx().request_repaint_after_secs(next.clamp(0.02, 0.5) as f32);
+                }
+            }
         });
         ui.vertical(|ui| {
             panel(ui, p.name, |ui| {
                 ui.label(small(format!("Step {} of {}", p.at + 1, p.steps.len())));
                 ui.label(heading(&step.title));
                 ui.label(RichText::new(&step.why).font(body(16.0)));
+                if rest {
+                    ui.label("Shake out your hands first. No rush.");
+                }
                 ui.label(small(format!("{}   {}", step.spec.title, step.spec.subtitle)));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -242,10 +265,16 @@ pub fn interlude(app: &mut App, ui: &mut Ui) {
                         b.request_focus();
                     }
                     if b.clicked() {
-                        app.start(step.spec.clone(), Purpose::Plan);
+                        // The tempo may have changed since the session was put together.
+                        let spec = match &step.spec.ladder {
+                            Some(l) => crate::runs::ladder_spec(&app.db, app.now, l.blocks),
+                            None => step.spec.clone(),
+                        };
+                        app.start(spec, Purpose::Plan);
                     }
                     if button(ui, "Skip", Btn::Plain).clicked() {
                         if let Some(p) = &mut app.plan {
+                            p.skipped.push(p.at);
                             p.at += 1;
                             if p.at >= p.steps.len() {
                                 app.interlude = false;
@@ -260,7 +289,7 @@ pub fn interlude(app: &mut App, ui: &mut Ui) {
                 });
                 ui.add_space(10.0);
                 for (i, s) in p.steps.iter().enumerate() {
-                    let t = if i < p.at { "済" } else if i == p.at { "▶" } else { "・" };
+                    let t = if p.skipped.contains(&i) { "–" } else if i < p.at { "済" } else if i == p.at { "▶" } else { "・" };
                     ui.label(RichText::new(format!("{t}  {}", s.title)).font(body(14.0)).color(if i == p.at { RED } else if i < p.at { MUTED } else { INK }));
                 }
             });

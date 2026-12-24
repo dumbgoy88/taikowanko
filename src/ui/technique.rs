@@ -3,7 +3,6 @@ use super::theme::*;
 use super::{App, Purpose};
 use crate::audio::Engine;
 use crate::chart::Kind;
-use crate::drill;
 use crate::encyclopedia::{Figure, LESSONS, Lesson};
 use crate::judge::Zone;
 use crate::pattern::Hand;
@@ -90,14 +89,8 @@ fn lesson(app: &mut App, ui: &mut Ui, l: &'static Lesson) {
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if let Some(p) = l.practice {
-                if button(ui, &format!("Practise: {}", p.label), Btn::Primary).clicked() {
-                    let all: Vec<&str> = std::iter::repeat_n(p.bars.iter().copied(), p.repeat).flatten().collect();
-                    let mut s = super::play::PlaySpec::drill(p.label, drill::drill_chart(p.label, p.bpm, drill::bars_to_notes(&all, p.bpm, 0.0)));
-                    s.activity = "Technique".into();
-                    if l.figure == Figure::Big {
-                        s.chart.notes.iter_mut().for_each(|n| n.big = true);
-                    }
+            if let Some(s) = crate::plan::lesson_spec(l, None) {
+                if button(ui, &format!("Practise: {}", s.title), Btn::Primary).clicked() {
                     app.start(s, Purpose::Free);
                 }
             }

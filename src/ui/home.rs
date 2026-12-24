@@ -10,10 +10,30 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             // Left: Wanko and the drum
             ui.vertical(|ui| {
                 ui.set_width(full * 0.27);
-                let (mood, line) = greeting(app);
-                app.bubble(ui, &line);
-                ui.add_space(8.0);
-                ui.vertical_centered(|ui| app.wanko(ui, mood, 2.4));
+                let probe = crate::runs::offered(&app.runs, &app.sessions, crate::training::now());
+                let (mood, line) = if app.napping() {
+                    ("sleepy", String::new())
+                } else if app.just_woke() {
+                    ("excited", "I was awake.".into())
+                } else if probe.is_some() {
+                    ("card", "I kept this one.".into())
+                } else {
+                    greeting(app)
+                };
+                if !line.is_empty() {
+                    app.bubble(ui, &line);
+                }
+                ui.vertical_centered(|ui| {
+                    let r = app.wanko(ui, mood, 2.4);
+                    if mood == "card" && app.st.mascot {
+                        super::mascot::on_card(ui.painter(), r, crate::runs::ROUTES[0]);
+                    }
+                    if let Some(p) = probe {
+                        if button(ui, "Play it from memory", Btn::Plain).on_hover_text("The runs from last time, once, before any warm-up. About twenty seconds.").clicked() {
+                            app.start(crate::runs::recall_spec(&p), super::Purpose::Free);
+                        }
+                    }
+                });
                 ui.add_space(6.0);
                 panel(ui, "Playing now", |ui| {
                     ui.horizontal(|ui| {
@@ -101,12 +121,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             Some(i) => {
                                 ui.label(RichText::new(&i.text).font(body(16.0)));
                                 ui.label(small(&i.evidence));
-                                if i.text.contains("half of the drum") && button(ui, "Lesson: alternating", Btn::Plain).clicked() {
-                                    app.technique.open("Alternating throughout");
-                                    app.tab = Tab::Technique;
+                                if i.text.contains("half of the drum") && button(ui, "Use both sides", Btn::Plain).clicked() {
+                                    app.start(crate::plan::sides_spec(crate::plan::sides_bpm(&app.db)), super::Purpose::Free);
                                 }
-                                if i.text.contains("runs that change") && button(ui, "Practise colour runs", Btn::Plain).clicked() {
-                                    app.start(crate::plan::runs_spec(76.0), super::Purpose::Free);
+                                if (i.text.contains("runs that change") || i.text.contains("Switching")) && button(ui, "Practise colour runs", Btn::Plain).clicked() {
+                                    let s = crate::runs::ladder_spec(&app.db, app.now, 6);
+                                    app.start(s, super::Purpose::Free);
                                 }
                                 if i.text.contains("Switching") && button(ui, "Lesson: moving between zones", Btn::Plain).clicked() {
                                     app.technique.open("Moving between zones");
@@ -155,7 +175,7 @@ fn greeting(app: &App) -> (&'static str, String) {
     }
     if let Some(s) = recent.first() {
         if s.summary.accuracy > 0.93 {
-            return ("proud", format!("{:.0}%! You can probably take the next one a little faster.", s.summary.accuracy * 100.0));
+            return ("proud", format!("{:.0}% on that last one. I counted.", (s.summary.accuracy * 100.0).floor()));
         }
         return ("encouraging", "Good, you're warm. Loose hands, small strokes.".into());
     }

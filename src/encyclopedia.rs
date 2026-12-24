@@ -343,7 +343,7 @@ pub const LESSONS: &[Lesson] = &[
             ("Short and often", "Ten seconds clean, ten seconds rest. That builds more than one long struggle."),
         ],
         figure: Figure::Stream,
-        practice: Some(Practice { label: "Four bars even, one bar rest", bars: &["DDDDDDDDDDDDDDDD", "D---------------"], bpm: 64.0, repeat: 4 }),
+        practice: Some(Practice { label: "One bar even, one bar rest", bars: &["DDDDDDDDDDDDDDDD", "D---------------"], bpm: 64.0, repeat: 4 }),
     },
 ];
 

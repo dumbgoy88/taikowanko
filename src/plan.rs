@@ -4,12 +4,13 @@ use crate::analyze::hard_spots;
 use crate::coach::{self, Hit};
 use crate::db::Db;
 use crate::drill;
-use crate::encyclopedia::{LESSONS, PATTERNS, Category, Pattern};
+use crate::encyclopedia::{Category, Figure, LESSONS, Lesson, PATTERNS, Pattern};
 use crate::library;
-use crate::pattern::Subdiv;
+use crate::pattern::{Hand, Subdiv};
+use crate::runs;
 use crate::simplify::Colors;
 use crate::training;
-use crate::ui::play::{PlaySpec, loop_spec};
+use crate::ui::play::{Aids, PlaySpec, loop_spec};
 use anyhow::Result;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,6 +33,8 @@ pub struct Plan {
     pub name: &'static str,
     pub steps: Vec<Step>,
     pub at: usize,
+    /// Steps the player chose not to play.
+    pub skipped: Vec<usize>,
 }
 
 /// Bars repeated until the drill lasts about `secs`.
@@ -44,6 +47,9 @@ fn bars(title: &str, bpm: f64, text: &[&str], secs: f64) -> PlaySpec {
 
 /// Actual playing time of a step in seconds.
 pub fn seconds(s: &PlaySpec) -> f64 {
+    if let Some(l) = &s.ladder {
+        return runs::seconds(l);
+    }
     let (a, b) = s.section.unwrap_or((s.chart.first_time(), s.chart.last_time()));
     (b - a) / 1000.0 / s.speed * s.repeats.max(1) as f64
 }
@@ -112,12 +118,50 @@ fn reps(colors: &str, subdiv: Subdiv, bpm: f64, secs: f64) -> usize {
     ((secs / step).round() as usize).clamp(8, 60)
 }
 
-/// 8th-note runs that grow from three notes to seven and switch colour in pairs, then singly.
-pub fn runs_spec(bpm: f64) -> PlaySpec {
-    let text = ["DDK-----", "DDKK----", "DDKKD---", "DDKKDDK-", "KKD-----", "KKDD----", "KKDDK---", "KKDDKKD-", "DDKKDDK-", "KKDDKKD-", "DKDDKDD-", "DKKDKKD-"];
-    let mut s = bars("Colour runs", bpm, &text, 72.0);
-    s.activity = "Run drill".into();
+pub const SIDES: &str = "Both sides";
+
+/// Quarter notes, then a run, alternating hands throughout and beginning on the left, then the right.
+/// The lane shows a hand under every note, because where the strokes land is the exercise.
+pub fn sides_spec(bpm: f64) -> PlaySpec {
+    let phrase = ["D---K---D---K---", "D-D-K-K-D-D-K---"];
+    let mut s = bars("Both sides", bpm, &phrase, 8.0 * 240.0 / bpm);
+    let two = 2.0 * 240_000.0 / bpm;
+    s.parts = (0..4)
+        .map(|i| {
+            let (lead, side) = if i % 2 == 0 { (Hand::L, "left") } else { (Hand::R, "right") };
+            drill::Section { start: i as f64 * two, end: (i + 1) as f64 * two, label: format!("Start on the {side}"), tip: "Then take turns. Each hand stays on its own half.".into(), lead: Some(lead) }
+        })
+        .collect();
+    s.activity = SIDES.into();
+    s.aids = Aids::Hands;
     s
+}
+
+/// Tempo for the next time, kept per player.
+pub fn sides_bpm(db: &Db) -> f64 {
+    db.get("sides_bpm").unwrap_or(72.0)
+}
+
+/// Faster next time only if the notes were hit and the strokes really were shared out.
+pub fn after_sides(db: &Db, bpm: f64, hit_rate: f64, on_side: f64) -> Result<()> {
+    if hit_rate >= 0.9 && on_side >= 0.75 {
+        // From the tempo that was played: the same one again proves nothing new.
+        db.set("sides_bpm", &(bpm + 4.0).min(92.0).max(sides_bpm(db)))?;
+    }
+    Ok(())
+}
+
+/// A lesson's own exercise. Sessions ask for about a minute of it, the lesson page for less.
+pub fn lesson_spec(l: &Lesson, secs: Option<f64>) -> Option<PlaySpec> {
+    let p = l.practice?;
+    let n = secs.map(|s| (s / (p.bars.len() as f64 * 240.0 / p.bpm)).round().max(1.0) as usize).unwrap_or(p.repeat);
+    let all: Vec<&str> = std::iter::repeat_n(p.bars.iter().copied(), n).flatten().collect();
+    let mut s = PlaySpec::drill(p.label, drill::drill_chart(p.label, p.bpm, drill::bars_to_notes(&all, p.bpm, 0.0)));
+    s.activity = "Technique".into();
+    if l.figure == Figure::Big {
+        s.chart.notes.iter_mut().for_each(|n| n.big = true);
+    }
+    Some(s)
 }
 
 /// Unpredictable three-note bursts with room to breathe: trains recognition, not memory.
@@ -169,6 +213,8 @@ pub fn entry_spec(e: &library::Entry) -> Result<PlaySpec> {
         demo: false,
         parts: vec![],
         clicks: false,
+        ladder: None,
+        aids: Aids::Chosen,
     })
 }
 
@@ -206,7 +252,7 @@ pub fn build(db: &Db, len: Length, seed: u64) -> Result<Plan> {
     let level = coach::estimate_level(db);
     let set = training::list(db)?;
     let sessions = coach::sessions(db, 80)?;
-    let passed = |t: &training::Exercise| sessions.iter().any(|s| s.chart_key == t.key && s.counts() && training::score(t.slot, &s.summary) >= training::pass_mark(t.slot));
+    let passed = |t: &training::Exercise| training::best(db, t) >= training::pass_mark(t.slot);
     let recent = coach::recent_hits(db, 12)?;
     let notes = coach::insights(&recent);
     let at = set.iter().position(|t| !passed(t)).unwrap_or(set.len().saturating_sub(1));
@@ -214,8 +260,18 @@ pub fn build(db: &Db, len: Length, seed: u64) -> Result<Plan> {
     let mut steps: Vec<Step> = Vec::new();
     let mut add = |title: &str, why: String, spec: PlaySpec, rest| steps.push(Step { title: title.into(), why, spec, rest_after: rest });
 
+    // Before anything else, while it still says what stayed and not what was just practised.
+    if let Some(p) = runs::offered(&runs::memory(db), &sessions, seed as i64) {
+        add("What stayed", "Four runs from before, once, without help on the lane. Not a test; it decides where the next ones start.".into(), runs::recall_spec(&p), false);
+    }
+    // Somebody who uses one half of the drum spends part of the warm-up finding the other.
+    let one_sided = notes.iter().any(|i| i.text.contains("half of the drum"));
     let warm = ["D-D-D-D-", "K-K-K-K-", "D-D-K-K-", "D-K-D-K-"];
-    add("Warm-up", "Loose hands, small strokes. Centre, rim, then trading places.".into(), bars("Warm-up", 92.0, &warm, if len == Quick { 42.0 } else { 63.0 }), false);
+    let warm_secs = if one_sided { 21.0 } else if len == Quick { 42.0 } else { 63.0 };
+    add("Warm-up", "Loose hands, small strokes. Centre, rim, then trading places.".into(), bars("Warm-up", 92.0, &warm, warm_secs), false);
+    if one_sided {
+        add("Both sides of the drum", "Most of your strokes land on one half. Try starting on the other, and take turns from there.".into(), sides_spec(sides_bpm(db)), false);
+    }
 
     if len != Quick {
         let with: Vec<_> = LESSONS.iter().filter(|l| l.practice.is_some()).collect();
@@ -228,20 +284,23 @@ pub fn build(db: &Db, len: Length, seed: u64) -> Result<Plan> {
             _ => None,
         });
         let l = with.iter().find(|l| day % 3 != 0 && Some(l.title) == wanted).unwrap_or(&with[day % with.len()]);
-        let p = l.practice.unwrap();
-        add(&format!("Technique: {}", l.title), l.intro.into(), bars(p.label, p.bpm, p.bars, 60.0), false);
+        add(&format!("Technique: {}", l.title), l.intro.into(), lesson_spec(l, Some(60.0)).unwrap(), false);
     }
 
     // Sound three-note bursts and shaky longer runs call for runs, not for more bursts.
     let runs: Vec<&Hit> = recent.iter().filter(|x| coach::long_mixed(x)).collect();
     let run_rate = runs.iter().filter(|x| x.verdict.good()).count() as f64 / runs.len().max(1) as f64;
-    if runs.len() >= 20 && run_rate < 0.85 {
-        add("Colour runs", format!("You hit {:.0}% in runs of five or more that change colour. These grow one pair at a time.", run_rate * 100.0), runs_spec(76.0), false);
+    let weak_runs = runs.len() >= 40 && run_rate < 0.85;
+    if weak_runs {
+        add("Colour runs", format!("You hit {:.0}% in runs of five or more that change colour, so they get the time that short patterns would. The tempo follows you.", run_rate * 100.0), runs::ladder_spec(db, seed, if len == Quick { 4 } else { 6 }), len != Quick);
     }
 
     let (c, sd, bpm, why) = next_pattern(db);
-    add(&format!("One pattern: {c}"), why, pattern_spec(&c, sd, bpm, reps(&c, sd, bpm, if len == Quick { 55.0 } else { 70.0 })), len != Quick);
-    if len != Quick && c.contains('D') && c.contains('K') {
+    let flagged = notes.iter().any(|i| i.drill.is_some());
+    if !weak_runs || (flagged && len != Quick) {
+        add(&format!("One pattern: {c}"), why, pattern_spec(&c, sd, bpm, reps(&c, sd, bpm, if len == Quick { 55.0 } else { 70.0 })), len != Quick);
+    }
+    if !weak_runs && len != Quick && c.contains('D') && c.contains('K') {
         add("The same shape, both ways", "The hands do the same thing; only the zones trade places.".into(), contrast_spec(&c, sd, bpm, reps(&c, sd, bpm, 55.0)), false);
     }
     if len != Quick {
@@ -309,5 +368,5 @@ pub fn build(db: &Db, len: Length, seed: u64) -> Result<Plan> {
         Standard => "Standard practice",
         Extended => "Long practice",
     };
-    Ok(Plan { name, steps, at: 0 })
+    Ok(Plan { name, steps, at: 0, skipped: vec![] })
 }

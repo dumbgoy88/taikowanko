@@ -44,6 +44,9 @@ pub struct Hit {
     /// Notes per second in the surrounding two seconds.
     #[serde(rename = "n")]
     pub nps: f64,
+    /// Which session this came from, when several are looked at together.
+    #[serde(skip)]
+    pub session: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -108,6 +111,7 @@ pub fn hits(chart: &Chart, judge: &Judge, speed: f64) -> Vec<Hit> {
                 switched: i > 0 && n[i].kind != n[i - 1].kind,
                 after_roll: chart.spans.iter().any(|s| t > s.end && t - s.end < 1200.0),
                 nps: near as f64 / 2.0,
+                session: 0,
             });
         }
     }
@@ -326,12 +330,13 @@ pub fn insights(h: &[Hit]) -> Vec<Insight> {
     let runs: Vec<&Hit> = h.iter().filter(|x| long_mixed(x)).collect();
     let short: Vec<&Hit> = h.iter().filter(|x| x.group.len() <= 3 && x.prev_gap < 500.0).collect();
     if runs.len() >= 40 && short.len() >= 40 && z(&runs, &short) < -2.6 && rate(&short) - rate(&runs) > 0.08 {
-        add(Tone::Work, 2.7, "Longer runs that change colour are where you come apart. Short groups are holding.".into(), format!("{} in runs of five or more ({}), {} in short groups ({})", pct(rate(&runs)), runs.len(), pct(rate(&short)), short.len()), None);
+        add(Tone::Work, 2.7, "Longer runs that change colour are where notes go missing. Short groups are holding.".into(), format!("{} in runs of five or more ({}), {} in short groups ({})", pct(rate(&runs)), runs.len(), pct(rate(&short)), short.len()), None);
     }
 
     // One half of the drum doing nearly everything. This is about the drum: hands are not visible.
-    // Habits change, so only the latest few hundred count (sessions arrive newest first).
-    let struck: Vec<&Hit> = h.iter().filter(|x| x.zone.is_some()).take(600).collect();
+    // Habits change, so only the latest few hundred count. Sessions arrive newest first, but the hits
+    // inside each run forwards.
+    let struck: Vec<&Hit> = h.chunk_by(|a, b| a.session == b.session).flat_map(|c| c.iter().rev()).filter(|x| x.zone.is_some()).take(600).collect();
     if struck.len() >= 200 {
         let right = struck.iter().filter(|x| x.zone.is_some_and(|z| z.side() == Hand::R)).count() as f64 / struck.len() as f64;
         if !(0.2..=0.8).contains(&right) {
@@ -383,22 +388,25 @@ pub fn insights(h: &[Hit]) -> Vec<Insight> {
     }
 
     // Recovery: after a mistake, how many notes until three clean ones in a row?
+    // Counted inside each session: nobody recovers in a song they played yesterday.
     let mut costs = Vec::new();
-    let mut i = 0;
-    while i < h.len() {
-        if h[i].verdict.good() {
-            i += 1;
-            continue;
+    for h in h.chunk_by(|a, b| a.session == b.session) {
+        let mut i = 0;
+        while i < h.len() {
+            if h[i].verdict.good() {
+                i += 1;
+                continue;
+            }
+            let mut j = i + 1;
+            while j + 2 < h.len() && !(h[j].verdict.good() && h[j + 1].verdict.good() && h[j + 2].verdict.good()) {
+                j += 1;
+            }
+            if j + 2 >= h.len() {
+                break;
+            }
+            costs.push((j - i - 1) as f64);
+            i = j;
         }
-        let mut j = i + 1;
-        while j + 2 < h.len() && !(h[j].verdict.good() && h[j + 1].verdict.good() && h[j + 2].verdict.good()) {
-            j += 1;
-        }
-        if j + 2 >= h.len() {
-            break;
-        }
-        costs.push((j - i - 1) as f64);
-        i = j;
     }
     if costs.len() >= 6 {
         let (m, _) = mean_sd(&costs);
@@ -492,10 +500,19 @@ pub const OSU_PLAYS: &str = "osu_plays";
 pub const OWN: &str = "simulated=0 AND (activity<>'osu! play' OR COALESCE((SELECT value FROM kv WHERE key='osu_plays'),'true')='true')";
 
 pub fn sessions(db: &Db, limit: usize) -> Result<Vec<Session>> {
+    query(db, "1", &[&(limit as i64)])
+}
+
+/// Every play of one chart, however long ago.
+pub fn sessions_of(db: &Db, chart_key: &str) -> Result<Vec<Session>> {
+    query(db, "chart_key=?2", &[&-1i64, &chart_key])
+}
+
+fn query(db: &Db, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Session>> {
     let mut q = db.conn.prepare(&format!(
-        "SELECT id,started,chart_key,title,activity,speed,config,summary,stars FROM sessions WHERE {OWN} ORDER BY started DESC, id DESC LIMIT ?1",
+        "SELECT id,started,chart_key,title,activity,speed,config,summary,stars FROM sessions WHERE {OWN} AND {filter} ORDER BY started DESC, id DESC LIMIT ?1",
     ))?;
-    let v = q.query_map([limit as i64], |r| {
+    let v = q.query_map(args, |r| {
         Ok(Session {
             id: r.get(0)?,
             started: r.get(1)?,
@@ -521,7 +538,7 @@ pub fn session_hits(db: &Db, id: i64) -> Result<Vec<Hit>> {
 pub fn recent_hits(db: &Db, sessions_back: usize) -> Result<Vec<Hit>> {
     let mut all = Vec::new();
     for s in sessions(db, sessions_back)? {
-        all.extend(session_hits(db, s.id)?);
+        all.extend(session_hits(db, s.id)?.into_iter().map(|h| Hit { session: s.id, ..h }));
     }
     Ok(all)
 }
@@ -667,11 +684,10 @@ pub fn advise(db: &Db) -> Advice {
     }
     // Otherwise the first exercise not yet passed.
     for t in &batch {
-        let plays: Vec<&Session> = ss.iter().filter(|s| s.chart_key == t.key && s.counts()).collect();
-        let best = plays.iter().map(|s| crate::training::score(t.slot, &s.summary)).fold(0.0, f64::max);
+        let best = crate::training::best(db, t);
         let mark = crate::training::pass_mark(t.slot);
         if best < mark {
-            let why = if plays.is_empty() {
+            let why = if best == 0.0 {
                 format!("Next step in your set: {}.", t.info.focus.to_lowercase())
             } else {
                 let what = if crate::training::passes_on_hits(t.slot) { "of the notes hit" } else { "accuracy" };

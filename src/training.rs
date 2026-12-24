@@ -388,6 +388,12 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Best score so far on an exercise, over every play that counts.
+pub fn best(db: &Db, t: &Exercise) -> f64 {
+    let v = crate::coach::sessions_of(db, &t.key).unwrap_or_default();
+    v.iter().filter(|s| s.counts()).map(|s| score(t.slot, &s.summary)).fold(0.0, f64::max)
+}
+
 /// Metadata for a derived chart: the song's own credits stay, provenance is explicit.
 pub fn brand(c: &mut Chart, src: &Entry, slot: usize, focus: &str, stars: f64) {
     c.meta.creator = "Taikowanko".into();

@@ -1,6 +1,6 @@
 # Progress
 
-State on 24 December 2026: version 0.2.0, which adds players. All five phases are in place.
+State on 24 December 2026: version 0.3.0, with players, runs that follow the player, and next-day recall. All five phases are in place.
 
 ## Works, and how it was checked
 
@@ -17,7 +17,8 @@ State on 24 December 2026: version 0.2.0, which adds players. All five phases ar
 | Generator | two 90 s charts from a local FLAC through the installed Mapperatorinator, plus a cancelled run |
 | Whole flow | assessment, song, loop and results played by a scripted player through the real input path |
 | Players | real screens driven by a script on a copy of real data: add a friend, play, switch back with the drum; the first player's level, sessions and advice were unchanged |
-| Tests | 60 automated tests on synthetic data |
+| Colour runs, recall | tempo rules, next-day clock and stopping tested with scripted results; played through by a scripted player. Not yet played on the drum |
+| Tests | 77 automated tests on synthetic data |
 | Independent review | Codex reviewed timing, judging, statistics and file handling; all 20 findings were confirmed and fixed |
 
 ## Not verified

@@ -19,6 +19,7 @@ pub mod pattern;
 pub mod plan;
 pub mod profiles;
 pub mod realm;
+pub mod runs;
 pub mod settings;
 pub mod simplify;
 pub mod training;

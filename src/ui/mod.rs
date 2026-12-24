@@ -4,6 +4,7 @@ pub mod art;
 pub mod charts;
 pub mod controller;
 pub mod home;
+pub mod mascot;
 pub mod patterns;
 pub mod play;
 pub mod practice;
@@ -22,6 +23,7 @@ use crate::input::DrumDevice;
 use crate::library::{self, Entry, IndexReport, Progress, Source, SourceKind};
 use crate::plan::{self, Plan};
 use crate::profiles::Profiles;
+use crate::runs;
 use crate::settings::{Bind, Settings};
 use crate::training::{self, Exercise};
 use egui::*;
@@ -134,6 +136,19 @@ pub struct App {
     pub simulated: bool,
     /// Drum hits do not press buttons until then: people drum past the last note.
     quiet_until: u64,
+    /// What is remembered about colour runs, for Home and for the next ladder.
+    pub runs: runs::Memory,
+    /// The break being taken: which step it precedes and when it began.
+    pub rest: Option<(usize, f64)>,
+    /// Best counting score per exercise of the set.
+    pub best: HashMap<String, f64>,
+    /// The recall last begun, by its date, and whether this one is a first, cold attempt.
+    recall_begun: Option<i64>,
+    cold: bool,
+    /// Last sign of life, and when Wanko was last caught napping.
+    touched: u64,
+    woke: u64,
+    nap_after: u64,
 }
 
 /// Saved settings plus any osu! installation that has appeared since.
@@ -192,6 +207,14 @@ impl App {
             nav_events: vec![],
             simulated: false,
             quiet_until: 0,
+            runs: Default::default(),
+            rest: None,
+            best: HashMap::new(),
+            recall_begun: None,
+            cold: false,
+            touched: 0,
+            woke: 0,
+            nap_after: 120_000_000_000,
             db,
         };
         app.load_sprites(ctx);
@@ -247,7 +270,9 @@ impl App {
         sprites!(
             "neutral", "neutral_wag", "excited", "excited_wag", "proud", "proud_wag", "concentrating", "concentrating_wag", "confused",
             "confused_wag", "encouraging", "encouraging_wag", "sleepy", "sleepy_wag", "celebrating", "celebrating_wag", "drum_ready",
-            "drum_r", "drum_l"
+            "drum_r", "drum_l", "neutral_blink", "excited_blink", "encouraging_blink", "content", "content_wag", "fan_1", "fan_2", "fan_3",
+            "towel_1", "towel_2", "card", "nod_1", "nod_2", "season_scarf", "season_mikan", "season_sakura", "season_asagao",
+            "season_momiji", "stamp"
         );
     }
 
@@ -274,6 +299,8 @@ impl App {
         self.batch = training::list(&self.db).unwrap_or_default();
         self.sessions = coach::sessions(&self.db, 200).unwrap_or_default();
         self.level = coach::estimate_level(&self.db);
+        self.runs = runs::memory(&self.db);
+        self.best = self.batch.iter().map(|t| (t.key.clone(), training::best(&self.db, t))).collect();
         self.advice = coach::advise(&self.db);
         self.insights = coach::insights(&coach::recent_hits(&self.db, 12).unwrap_or_default());
         self.charts.dirty = true;
@@ -316,6 +343,11 @@ impl App {
 
     pub fn start(&mut self, spec: PlaySpec, purpose: Purpose) {
         self.engine.wake();
+        if spec.activity == runs::RECALL {
+            let q = runs::offered(&self.runs, &self.sessions, training::now()).map(|q| q.at);
+            self.cold = q.is_some() && q != self.recall_begun;
+            self.recall_begun = q.or(self.recall_begun);
+        }
         let mut p = Play::new(spec, &self.st, self.cache.clone());
         p.simulated = self.simulated;
         self.play = Some(p);
@@ -346,6 +378,7 @@ impl App {
     pub fn start_plan(&mut self, len: plan::Length) {
         match plan::build(&self.db, len, training::now() as u64) {
             Ok(p) => {
+                self.rest = None;
                 self.plan = Some(p);
                 self.interlude = true;
             }
@@ -390,9 +423,9 @@ impl App {
         if r.hits.is_empty() {
             return;
         }
-        let looped = p.spec.repeats != 1 || p.spec.section.is_some() || !r.complete;
+        let looped = p.spec.repeats != 1 || p.spec.section.is_some() || p.spec.ladder.is_some() || !r.complete;
         let cfg = coach::Config {
-            aids: self.st.overlays_now().active(),
+            aids: p.overlays(&self.st).active(),
             colors: if p.spec.colors == crate::simplify::Colors::Original { String::new() } else { p.spec.colors.label().into() },
             scroll: self.st.approach_ms,
             looped,
@@ -415,12 +448,39 @@ impl App {
             simulated: p.simulated,
         };
         let done = self.purpose == Purpose::Assessment && standard && !p.simulated;
+        // The same conditions as `Session::counts`, but also for a scripted run, which is only shown.
+        let goal = self.batch.iter().find(|t| t.key == p.spec.key).filter(|_| !looped && standard).map(|t| {
+            let best = self.best.get(&t.key).copied().unwrap_or(0.0);
+            let (score, mark) = (training::score(t.slot, &r.summary), training::pass_mark(t.slot));
+            play::Goal { slot: t.slot, score, first: score >= mark && best < mark }
+        });
+        let now = training::now();
+        // Tempo and colours are fixed in these drills, but what is remembered should not depend on that.
+        let probe = runs::due(&self.runs, now).filter(|_| p.spec.activity == runs::RECALL && standard);
+        let cold = self.cold && p.restarts == 0;
+        let right = r.summary.great + r.summary.ok;
+        let remark = probe.map(|q| if cold { runs::recall_text(&q, right, now) } else { format!("{right} of {} this time. The first go is the one that says what stayed, so this one is just practice.", runs::NOTES) });
         if let Err(e) = coach::save(&mut self.db, &s) {
             self.toast = Some((format!("This run could not be saved: {e:#}"), self.now));
         }
         if done {
             let _ = self.db.set("assessment_done", &true);
         }
+        if !s.simulated {
+            let kept = if let Some(q) = probe {
+                if cold { runs::after_recall(&self.db, &q, right, now) } else { runs::postpone(&self.db, &q, now) }
+            } else if let Some(l) = r.ladder.as_ref().filter(|l| p.speed > 0.95 && (l.done || l.held().is_some())) {
+                runs::after_ladder(&self.db, l, now)
+            } else if s.activity == plan::SIDES && standard {
+                plan::after_sides(&self.db, p.spec.chart.main_bpm(), r.summary.hit_rate(), r.sides.0 as f64 / r.sides.1.max(1) as f64)
+            } else {
+                Ok(())
+            };
+            if let Err(e) = kept {
+                self.toast = Some((format!("This run could not be remembered: {e:#}"), self.now));
+            }
+        }
+        (p.goal, p.remark) = (goal, remark);
         self.refresh();
     }
 
@@ -464,6 +524,7 @@ impl App {
     /// Raw key or pad button, handled before the next frame is drawn. Returns true if consumed.
     pub fn press(&mut self, b: Bind, ts: u64) -> bool {
         self.now = self.now.max(ts);
+        self.stir();
         if self.controller.capture(b, &mut self.st) {
             return true;
         }
@@ -540,6 +601,9 @@ impl App {
     pub fn frame(&mut self, ui: &mut Ui, now: u64) {
         self.now = now;
         let ctx = ui.ctx().clone();
+        if self.touched == 0 || self.play.is_some() || ctx.input(|i| !i.raw.events.is_empty()) {
+            self.stir();
+        }
         if let Some(j) = &self.index {
             if let Ok(r) = j.rx.try_recv() {
                 self.index = None;
@@ -702,32 +766,54 @@ impl App {
         self.start_index();
     }
 
-    /// Wanko with a wagging tail.
-    pub fn wanko(&self, ui: &mut Ui, mood: &str, k: f32) {
+    /// Somebody is here. Notes whether that ended a nap.
+    fn stir(&mut self) {
+        if self.napping() {
+            self.woke = self.now;
+        }
+        self.touched = self.now;
+    }
+
+    /// After two quiet minutes on Home he nods off. Any stroke wakes him.
+    pub fn napping(&self) -> bool {
+        self.touched > 0 && self.now.saturating_sub(self.touched) > self.nap_after
+    }
+
+    /// Pretend nobody has been here for a while. For looking at the screen, see `shot`.
+    pub fn leave_alone(&mut self) {
+        self.nap_after = 0;
+    }
+
+    pub fn just_woke(&self) -> bool {
+        self.woke > 0 && self.now.saturating_sub(self.woke) < 4_000_000_000
+    }
+
+    /// Wanko in an ordinary mood. A click pats him. Returns where he was drawn.
+    pub fn wanko(&self, ui: &mut Ui, mood: &str, k: f32) -> Rect {
         if !self.st.mascot {
-            return;
+            return Rect::NOTHING;
         }
-        let wag = !self.st.reduced_motion && (self.now / 380_000_000) % 2 == 0;
-        let n = if wag { format!("{mood}_wag") } else { mood.to_string() };
-        if let Some(t) = self.sprite(&n).or_else(|| self.sprite(mood)) {
-            ui.add(Image::new((t.id(), vec2(100.0, 92.0) * k)));
+        // Not focusable: the drum steps through buttons, and he is not one.
+        let (r, resp) = ui.allocate_exact_size(mascot::SIZE * k, Sense::CLICK);
+        let (id, t) = (Id::unique("patted"), ui.input(|i| i.time));
+        if resp.clicked() {
+            ui.data_mut(|d| d.insert_temp(id, t));
         }
-        if !self.st.reduced_motion {
-            ui.ctx().request_repaint_after_secs(0.2);
+        let patted = ui.data(|d| d.get_temp::<f64>(id)).map(|p| t - p).filter(|x| *x < 1.6);
+        let (name, next) = match patted {
+            Some(x) => mascot::idle("content", x, self.st.reduced_motion),
+            None if mood.starts_with("card") => (mood.into(), f64::INFINITY),
+            None => mascot::idle(mood, t, self.st.reduced_motion),
+        };
+        mascot::paint(ui.painter(), r, &name, &|n| self.sprite(n));
+        let next = if patted.is_some() { next.min(0.2) } else { next };
+        if next.is_finite() {
+            ui.ctx().request_repaint_after_secs(next.max(0.02) as f32);
         }
+        r
     }
 
     pub fn bubble(&self, ui: &mut Ui, text: &str) {
-        if !self.st.mascot || !self.st.mascot_talk {
-            return;
-        }
-        let r = Frame::new().fill(CARD).stroke(Stroke::new(2.0, INDIGO)).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
-            ui.label(RichText::new(text).font(body(14.5)));
-        });
-        let b = r.response.rect;
-        let a = pos2(b.center().x - 6.0, b.bottom());
-        ui.painter().add(Shape::convex_polygon(vec![a + vec2(-9.0, -1.0), a + vec2(9.0, -1.0), a + vec2(2.0, 11.0)], CARD, Stroke::NONE));
-        ui.painter().line_segment([a + vec2(-9.0, 0.0), a + vec2(2.0, 11.0)], Stroke::new(2.0, INDIGO));
-        ui.painter().line_segment([a + vec2(9.0, 0.0), a + vec2(2.0, 11.0)], Stroke::new(2.0, INDIGO));
+        mascot::bubble(ui, &self.st, text);
     }
 }

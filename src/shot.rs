@@ -182,9 +182,33 @@ pub fn run(a: &[String], player: &str) -> Result<()> {
                 p.steps.iter().for_each(|s| println!("   {:>4.0}s  {}  |  {}  {}", secs(s), s.title, s.spec.title, s.spec.subtitle));
             }
         }
+        "ladder" | "ladder-results" => {
+            let s = taikowanko::runs::ladder_spec(&app.db, 7, if scene == "ladder" { 6 } else { 4 });
+            app.start(s, Purpose::Free);
+        }
+        "sides" => app.start(plan::sides_spec(72.0), Purpose::Free),
+        // Something to recall, as if it had been drilled yesterday. The question on Home, or the answer.
+        "recall" | "recall-results" => {
+            let probe = taikowanko::runs::Probe { bpm: 80.0, right: Some(27), at: taikowanko::training::now() - 20 * 3600, wait: 18 };
+            app.runs.probe = Some(probe);
+            if scene != "recall" {
+                app.start(taikowanko::runs::recall_spec(&probe), Purpose::Free);
+            }
+        }
+        // The break after a step that asked for one, with an earlier step skipped.
+        "rest" => {
+            app.start_plan(Length::Standard);
+            let p = app.plan.as_mut().unwrap();
+            p.at = p.steps.iter().position(|s| s.rest_after).unwrap() + 1;
+            p.skipped.push(1);
+        }
+        "nap" => {
+            step(&mut g, &mut app, None);
+            app.leave_alone();
+        }
         "interlude" => app.start_plan(Length::Standard),
         "assessment" | "assessment-results" => app.start_assessment(),
-        "pause" | "play" | "clean" | "results" | "notation" | "don" | "runs" => {
+        "pause" | "play" | "clean" | "results" | "pass-results" | "notation" | "don" | "runs" => {
             match scene.as_str() {
                 "clean" => app.st.clean = true,
                 "notation" => (app.st.overlays.notation, app.st.overlays.syllables, app.st.overlays.recovery, app.st.overlays.sixteenths) = (true, true, true, true),
@@ -195,7 +219,7 @@ pub fn run(a: &[String], player: &str) -> Result<()> {
                 "runs" => Colors::Runs,
                 _ => Colors::Original,
             };
-            let short = scene == "results";
+            let short = scene.contains("results");
             app.start_entry(&first, |mut s| {
                 s.colors = c;
                 if short {
@@ -247,8 +271,19 @@ pub fn run(a: &[String], player: &str) -> Result<()> {
         let k = app.st.pause[0];
         app.press(k, sdl3_ticks_ns());
     }
+    if scene == "pass-results" {
+        // Only the look of it: a real pass needs the whole song.
+        app.play.as_mut().unwrap().goal = Some(taikowanko::ui::play::Goal { slot: 2, score: 0.951, first: true });
+    }
     for _ in 0..3 {
         step(&mut g, &mut app, None);
+    }
+    if scene.contains("results") {
+        // Let whatever happens once on this page happen.
+        for _ in 0..80 {
+            std::thread::sleep(Duration::from_millis(20));
+            step(&mut g, &mut app, None);
+        }
     }
     step(&mut g, &mut app, Some(std::path::Path::new(out)));
     Ok(())

@@ -69,6 +69,30 @@ pass on notes hit in the right colour (93, 93, 90, 88%), because reading and zon
 they teach. Exercises 5 and 6 pass on accuracy (87, 85%), where an OK counts half. Loops, slower
 speeds and single-note versions are practice and do not count as passes.
 
+## Colour runs
+
+Seven 8th notes that keep changing colour: `DDKKDDK`, `KKDDKKD`, `DKDDKDD`, `KDKKDKK`. Sessions use
+them in place of a short pattern when fewer than 85% of at least 40 notes in long mixed runs were hit.
+
+- A block is four runs, 28 notes. The first repeats two of them; later ones shuffle all four.
+- *Clean* means at least 26 notes and three runs without a slip. Two clean blocks in a row raise the
+  tempo by 4 BPM. Fewer than 22 notes lower it by 4. Between the two it stays.
+- It ends after six blocks (four in a short session) or after two reductions in a row.
+- Then come two runs that are never drilled, at the last tempo that held. They show whether the skill
+  carries over or only the four runs were learnt.
+- Feedback comes between blocks, during the count-in.
+
+**What stayed.** Doing something well at the end of a drill says little about tomorrow. So the same
+four runs come back once, before any warm-up, without aids on the lane and at the same tempo. First
+after 18 hours; each time they are still there (24 of 28, or as many as before) the wait grows
+fourfold, up to two weeks. If they are not, the next ladder starts 8 BPM lower.
+
+**Both sides.** When over 80% of the last strokes landed on one half of the drum, part of the warm-up
+becomes eight bars that begin on the left and on the right in turn, with a hand shown under every
+note. It speeds up when 90% are hit and three quarters land on the side shown.
+
+**Loops** without an end stop by themselves after eight rounds without a clean one.
+
 ## Sessions
 
 Playing time without breaks and reading: about 3½, 9 and 17 minutes, which comes to roughly 5, 13 and

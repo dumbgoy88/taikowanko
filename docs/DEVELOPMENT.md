@@ -19,10 +19,20 @@ env TAIKOWANKO_DATA=/tmp/tw taikowanko shot play out.png 1280x820 22   # after 2
 
 Scenes: `home practice charts why patterns pattern:DDK pattern:DDD:t technique "lesson:Let it bounce"
 progress controller settings interlude assessment play clean notation don runs loop pause results
-assessment-results reading simplify nav plans players manage handover`.
+assessment-results reading simplify nav plans players manage handover ladder
+ladder-results sides recall recall-results rest nap pass-results`.
 `handover` adds a friend, plays as them, switches back and fails if any result changed hands; it writes,
 so give it a scratch folder and `SHOT_RECORD=1`. `SHOT_SCALE=2` checks high DPI. A scripted player
 strikes the notes through the normal input path. Its runs are marked as simulated.
+
+## Wanko
+
+`python3 tools/make_wanko.py --sheet sheet.png` draws every sprite; `src/ui/mascot.rs` decides when
+they appear. He reacts to things that happened, in this order: an exercise passed for the first time
+(paw stamp), a long colour run without a slip (a fan with that run on it), seven clean notes right
+after a mistake (a nod). Otherwise he stands there, blinks, and wags three times every seven seconds.
+During play he only keeps time. *Show Wanko*, *Let Wanko comment* and *Reduce motion* apply to all of
+it; with reduced motion a scene shows its last frame.
 
 ## Checks against real data
 

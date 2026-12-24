@@ -1,6 +1,6 @@
 //! The practice lane: loading, timing, judging, loops with speed changes, and drawing.
 
-use super::art;
+use super::{art, mascot};
 use super::theme::*;
 use crate::audio::{Engine, Pcm, RATE, Sound, decode, stretch};
 use crate::chart::{Chart, Kind, SpanKind};
@@ -9,6 +9,7 @@ use crate::drill;
 use crate::judge::{Judge, Matching, NoteResult, Outcome, Press, Verdict, Zone};
 use crate::library::Ref;
 use crate::pattern::{self, Group, Hand, Subdiv, groups, sticking, tempo_fold};
+use crate::runs::{Ladder, Round};
 use crate::settings::{Overlays, Settings, Spacing};
 use crate::simplify::{Colors, recolor};
 use egui::*;
@@ -43,6 +44,20 @@ pub struct PlaySpec {
     pub parts: Vec<drill::Section>,
     /// Metronome during play, not only for the count-in.
     pub clicks: bool,
+    /// Blocks whose content and tempo follow how the last one went.
+    pub ladder: Option<Ladder>,
+    pub aids: Aids,
+}
+
+/// Whose choice the visual aids are.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Aids {
+    #[default]
+    Chosen,
+    /// As chosen, plus a hand under every note: the exercise is about them.
+    Hands,
+    /// Nothing to lean on, for finding out what is remembered.
+    Hidden,
 }
 
 impl PlaySpec {
@@ -66,6 +81,8 @@ impl PlaySpec {
             demo: false,
             parts: vec![],
             clicks: true,
+            ladder: None,
+            aids: Aids::Chosen,
         }
     }
 }
@@ -86,6 +103,28 @@ pub struct Report {
     pub passes: Vec<(f64, f64)>,
     pub trouble: Option<(f64, f64)>,
     pub complete: bool,
+    pub ladder: Option<Ladder>,
+    /// Strokes on the half of the drum that was asked for, out of those struck.
+    pub sides: (usize, usize),
+    /// The loop was ended because it had stopped getting better.
+    pub stuck: bool,
+}
+
+/// How a run compares with what the exercise asks for. Filled in by the app, which knows the history.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Goal {
+    pub slot: usize,
+    pub score: f64,
+    pub first: bool,
+}
+
+/// Rounds of an open-ended loop without a clean one before it is called a day.
+const STUCK_AFTER: u32 = 8;
+
+/// Whether an "until clean" loop ends here, and if so whether for lack of progress. With a ramp, a
+/// clean round only raises the speed; the ramp decides when the top is reached.
+pub fn loop_over(ramp: bool, clean: bool, dry: u32) -> Option<bool> {
+    if clean { (!ramp).then_some(false) } else { (dry >= STUCK_AFTER).then_some(true) }
 }
 
 enum Phase {
@@ -137,6 +176,34 @@ pub struct Play {
     pcm: Option<Pcm>,
     pending_ask: Option<Ask>,
     pub simulated: bool,
+    ladder: Option<Ladder>,
+    sides: (usize, usize),
+    dry: u32,
+    stuck: bool,
+    pub restarts: u32,
+    /// When the result page first appeared, for things that happen once on it.
+    shown: Option<f64>,
+    pub goal: Option<Goal>,
+    /// A sentence only the app can write, such as how this compares with last time.
+    pub remark: Option<String>,
+}
+
+/// The hand under each note: the usual suggestion, or whatever the exercise prescribes.
+pub fn hands_for(chart: &Chart, gs: &[Group], parts: &[drill::Section], st: &Settings) -> Vec<Hand> {
+    let mut hands = sticking(chart, gs, st.sticking, st.dominant);
+    for part in parts {
+        let Some(lead) = part.lead else { continue };
+        let mut from = 0;
+        let r = chart.note_range(part.start, part.end);
+        for i in r.clone() {
+            // Begin again with the asked-for hand after a real pause, otherwise keep taking turns.
+            if i == r.start || chart.notes[i].time - chart.notes[i - 1].time > chart.timing_at(chart.notes[i].time).beat_len * 1.25 {
+                from = i;
+            }
+            hands[i] = if (i - from) % 2 == 0 { lead } else { lead.flip() };
+        }
+    }
+    hands
 }
 
 fn load(spec: &PlaySpec, speed: f64, keep_pitch: bool, range: (f64, f64), cache: Cache) -> Result<Loaded, String> {
@@ -177,16 +244,7 @@ impl Play {
             };
         }
         let gs = groups(&chart);
-        let mut hands = sticking(&chart, &gs, st.sticking, st.dominant);
-        for part in &spec.parts {
-            if let Some(lead) = part.lead {
-                for i in chart.note_range(part.start, part.end) {
-                    let g = gs.iter().find(|g| (g.start..g.start + g.len).contains(&i));
-                    let pos = g.map(|g| i - g.start).unwrap_or(0);
-                    hands[i] = if pos % 2 == 0 { lead } else { lead.flip() };
-                }
-            }
-        }
+        let hands = hands_for(&chart, &gs, &spec.parts, st);
         let recovery = recovery_points(&chart, &gs);
         let end = match spec.section {
             Some((_, b)) => b.max(chart.last_time() + 200.0),
@@ -225,6 +283,14 @@ impl Play {
             pcm: None,
             pending_ask: None,
             simulated: false,
+            ladder: spec.ladder.clone(),
+            sides: (0, 0),
+            dry: 0,
+            stuck: false,
+            restarts: 0,
+            shown: None,
+            goal: None,
+            remark: None,
             spec,
         };
         p.request_audio(st);
@@ -350,6 +416,12 @@ impl Play {
         self.passes.clear();
         (self.strays, self.doubles, self.best_combo, self.roll_hits) = (0, 0, 0, 0);
         self.saved = false;
+        self.restarts += 1;
+        (self.sides, self.dry, self.stuck, self.shown, self.goal, self.remark) = ((0, 0), 0, false, None, None, None);
+        if self.spec.ladder.is_some() {
+            self.ladder = self.spec.ladder.clone();
+            self.next_block(st);
+        }
         self.started_at = crate::training::now();
         self.request_audio(st);
     }
@@ -443,14 +515,40 @@ impl Play {
         }
     }
 
+    /// Lay out the block the ladder wants next.
+    fn next_block(&mut self, st: &Settings) {
+        let Some(l) = &self.ladder else { return };
+        self.chart = l.chart();
+        self.groups = groups(&self.chart);
+        self.hands = hands_for(&self.chart, &self.groups, &[], st);
+        self.recovery = recovery_points(&self.chart, &self.groups);
+        self.end = self.chart.last_time() + 900.0;
+    }
+
     fn finish_pass(&mut self, engine: &mut Engine, st: &Settings) {
+        let from = self.all_hits.len();
         self.collect(true);
         self.pass += 1;
+        if let Some(l) = self.ladder.as_mut().filter(|_| !self.spec.demo) {
+            l.record(Round::of(l.bpm, &self.all_hits[from..], l.unseen));
+            if l.done {
+                return self.finish(st, true);
+            }
+            self.next_block(st);
+            return self.begin(engine, st);
+        }
         let acc = self.passes.last().map(|p| p.1).unwrap_or(1.0);
         let mut again = self.spec.repeats == 0 || self.pass < self.spec.repeats;
         if self.spec.demo {
             if again { self.begin(engine, st) } else { self.pending_ask = Some(Ask::Leave) }
             return;
+        }
+        if self.spec.repeats == 0 {
+            self.dry = if acc >= 0.9 { 0 } else { self.dry + 1 };
+            if let Some(stuck) = loop_over(self.spec.ramp.is_some(), acc >= 0.9, self.dry) {
+                self.stuck = stuck;
+                return self.finish(st, true);
+            }
         }
         // A fixed number of passes is a promise about time; the ramp works inside it.
         if let Some((target, step)) = self.spec.ramp.filter(|_| again) {
@@ -497,6 +595,11 @@ impl Play {
             return;
         }
         let s = coach::summarize(&h, &self.judge);
+        for (r, hand) in self.judge.results.iter().zip(&self.hands) {
+            if let Some(z) = r.and_then(|r| r.zone) {
+                self.sides = (self.sides.0 + (z.side() == *hand) as usize, self.sides.1 + 1);
+            }
+        }
         if whole {
             self.passes.push((self.speed, s.accuracy));
         }
@@ -518,6 +621,9 @@ impl Play {
             hits: std::mem::take(&mut self.all_hits),
             passes: std::mem::take(&mut self.passes),
             complete,
+            ladder: self.ladder.clone(),
+            sides: self.sides,
+            stuck: self.stuck,
         };
         self.phase = Phase::Done(Box::new(r));
     }
@@ -569,7 +675,7 @@ impl Play {
         }
         let paused = matches!(self.phase, Phase::Paused);
         let t = if self.loading() { self.start_time() } else { self.heard(engine, st, now) + st.visual_offset * self.speed };
-        let ov = st.overlays_now();
+        let ov = self.overlays(st);
 
         // Header
         let head = Rect::from_min_size(full.min, vec2(full.width(), 58.0));
@@ -580,7 +686,9 @@ impl Play {
         clip.text(head.left_top() + vec2(20.0, 9.0), Align2::LEFT_TOP, &self.spec.title, bold(18.0), PAPER);
         clip.text(head.left_top() + vec2(20.0, 34.0), Align2::LEFT_TOP, &self.spec.subtitle, body(13.0), SHADE);
         let mut info = format!("{:.0}%", self.speed * 100.0);
-        if self.spec.repeats != 1 || self.spec.ramp.is_some() {
+        if let Some(l) = &self.ladder {
+            info = format!("{:.0} BPM", l.bpm);
+        } else if self.spec.repeats != 1 || self.spec.ramp.is_some() {
             info = format!("pass {}   speed {info}", self.pass + 1);
         } else {
             info = format!("speed {info}");
@@ -618,10 +726,12 @@ impl Play {
         self.bursts.retain(|b| now.saturating_sub(b.0) < 260_000_000);
 
         // Exercise part title
-        if let Some(part) = self.spec.parts.iter().find(|s| t < s.end) {
+        let between = self.ladder.as_ref().filter(|_| t < self.chart.first_time()).map(|l| l.status());
+        let part = self.spec.parts.iter().find(|s| t < s.end).map(|s| (s.label.clone(), s.tip.clone()));
+        if let Some((title, tip)) = between.or(part) {
             let y = full.top() + 58.0 + (top - full.top() - 58.0) * 0.36;
-            p.text(pos2(full.center().x, y - 14.0), Align2::CENTER_CENTER, &part.label, px(26.0), ink);
-            p.text(pos2(full.center().x, y + 16.0), Align2::CENTER_CENTER, &part.tip, body(16.0), faint);
+            p.text(pos2(full.center().x, y - 14.0), Align2::CENTER_CENTER, title, px(26.0), ink);
+            p.text(pos2(full.center().x, y + 16.0), Align2::CENTER_CENTER, tip, body(16.0), faint);
         } else if ov.preview {
             self.preview(&p, Rect::from_min_max(pos2(full.left(), head.bottom()), pos2(full.right(), lane.top() - 24.0)), t);
         }
@@ -664,12 +774,10 @@ impl Play {
             let tp = self.chart.timing_at(t);
             let beat = (t - tp.time) / tp.beat_len;
             let hit = beat.rem_euclid(1.0) < 0.3 && !st.reduced_motion && self.running();
-            let name = if !self.running() { "neutral" } else if self.streak_miss >= 4 { "encouraging" } else if !hit { "drum_ready" } else if (beat.floor() as i64).rem_euclid(2) == 0 { "drum_r" } else { "drum_l" };
-            if let Some(tex) = sprite(name) {
-                let k = ((full.bottom() - below) / 92.0).clamp(0.6, 1.5);
-                let r = Rect::from_min_size(pos2(full.right() - 100.0 * k - 16.0, full.bottom() - 92.0 * k - 6.0), vec2(100.0, 92.0) * k);
-                p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            }
+            // He keeps time and nothing else: a face that changes with mistakes pulls the eyes off the lane.
+            let name = if !self.running() { "neutral" } else if !hit { "drum_ready" } else if (beat.floor() as i64).rem_euclid(2) == 0 { "drum_r" } else { "drum_l" };
+            let k = ((full.bottom() - below) / 92.0).clamp(0.6, 1.5);
+            mascot::paint(&p, Rect::from_min_size(pos2(full.right() - 100.0 * k - 16.0, full.bottom() - 92.0 * k - 6.0), mascot::SIZE * k), name, sprite);
         }
         if !st.clean && !self.spec.demo && full.bottom() - below > 62.0 {
             let good = self.judge.accuracy();
@@ -684,6 +792,16 @@ impl Play {
         }
         if paused {
             self.pause_ui(ui, st, engine);
+        }
+    }
+
+    /// The visual aids in force here.
+    pub fn overlays(&self, st: &Settings) -> Overlays {
+        let ov = st.overlays_now();
+        match self.spec.aids {
+            Aids::Chosen => ov,
+            Aids::Hands => Overlays { sticking: true, ..ov },
+            Aids::Hidden => Overlays { beats: ov.beats, measures: ov.measures, ..Overlays::NONE },
         }
     }
 
@@ -734,6 +852,11 @@ impl Play {
                     }
                 });
                 ui.add_space(6.0);
+                if self.spec.ladder.is_some() || self.spec.aids != Aids::Chosen {
+                    ui.label(small("Tempo and notes are part of this drill, so they stay as they are."));
+                    lane_settings(ui, st);
+                    return;
+                }
                 ui.label(strong("Playback speed"));
                 let mut sp = self.speed;
                 if choice(ui, &mut sp, &[(0.5, "50%"), (0.6, "60%"), (0.7, "70%"), (0.75, "75%"), (0.8, "80%"), (0.9, "90%"), (1.0, "100%")]) {
@@ -803,6 +926,9 @@ impl Play {
     fn results_ui(&mut self, ui: &mut Ui, st: &Settings, sprite: &dyn Fn(&str) -> Option<TextureHandle>, next: Option<&str>) {
         let Phase::Done(rep) = &self.phase else { return };
         let mut ask = None;
+        let time = ui.input(|i| i.time);
+        let since = time - *self.shown.get_or_insert(time);
+        let react = mascot::reaction(self.goal.is_some_and(|g| g.first), &rep.hits, rep.summary.accuracy);
         let s = &rep.summary;
         let full = ui.max_rect();
         let mut ui = ui.new_child(UiBuilder::new().max_rect(full.shrink2(vec2(((full.width() - 1120.0) / 2.0).max(22.0), 18.0))));
@@ -814,49 +940,63 @@ impl Play {
                 let w = ui.available_width();
                 ui.vertical(|ui| {
                     ui.set_width(w * 0.60);
+                    if let Some(l) = &rep.ladder {
+                        panel(ui, "Your runs", |ui| {
+                            ui.label(RichText::new(l.verdict()).font(body(16.0)));
+                            blocks(ui, l);
+                        });
+                        ui.add_space(8.0);
+                    }
                     panel(ui, "What happened", |ui| {
-                        if rep.insights.is_empty() {
+                        if let Some(t) = &self.remark {
+                            ui.label(RichText::new(t).font(body(16.0)));
+                        }
+                        if rep.stuck {
+                            ui.label(format!("{STUCK_AFTER} rounds without a clean one, so this stopped by itself. It is usually easier after a break, or tomorrow."));
+                        }
+                        if self.spec.aids == Aids::Hands && rep.sides.1 > 0 {
+                            ui.label(format!("{} of {} strokes landed on the side shown.", rep.sides.0, rep.sides.1));
+                        }
+                        if rep.insights.is_empty() && self.remark.is_none() && !rep.stuck {
                             ui.label(match s.notes {
                                 n if n < 20 => "Too short to say anything reliable about your playing.".to_string(),
                                 _ if s.accuracy > 0.95 => "Clean run. Nothing stood out as a weakness, so make it a little harder.".to_string(),
                                 _ => "Mistakes were spread out with no clear pattern. More runs will tell more than this one.".to_string(),
                             });
                         }
-                        for i in rep.insights.iter().take(4) {
+                        // Next to the runs themselves, one observation is enough.
+                        for i in rep.insights.iter().take(if rep.ladder.is_some() { 1 } else { 4 }) {
                             insight_row(ui, i);
                         }
                         if s.suspect_double >= 4 {
                             ui.label(small(format!("{} extra inputs arrived within 35 ms of a real hit. That looks like the drum rather than you. See the Controller page.", s.suspect_double)));
                         }
-                        for part in &self.spec.parts {
+                        for part in self.spec.parts.iter().filter(|_| self.spec.aids != Aids::Hands) {
                             let h: Vec<Hit> = rep.hits.iter().filter(|h| h.time >= part.start - 1.0 && h.time < part.end).cloned().collect();
                             part_row(ui, part, &h);
                         }
                     });
-                    if rep.passes.len() > 1 {
+                    if rep.passes.len() > 1 && rep.ladder.is_none() {
                         panel(ui, "Loop passes", |ui| passes_chart(ui, &rep.passes));
                     }
                 });
                 ui.vertical(|ui| {
                     panel(ui, "Result", |ui| {
+                        if let Some(t) = mascot::says(&react) {
+                            mascot::bubble(ui, st, &t);
+                        }
                         ui.horizontal(|ui| {
-                            let mood = match s.accuracy {
-                                a if a >= 0.95 => "celebrating",
-                                a if a >= 0.88 => "proud",
-                                a if a >= 0.7 => "encouraging",
-                                _ => "concentrating",
-                            };
-                            if st.mascot {
-                                if let Some(t) = sprite(mood) {
-                                    ui.add(Image::new((t.id(), vec2(100.0, 92.0) * if ui.available_width() > 330.0 { 1.5 } else { 1.0 })));
-                                }
-                            }
+                            let k = if ui.available_width() > 330.0 { 1.5 } else { 1.0 };
+                            mascot::react(ui, st, sprite, &react, since, k);
                             ui.vertical(|ui| {
                                 ui.add(Label::new(RichText::new(format!("{:.1}%", s.accuracy * 100.0)).font(bold(38.0)).color(INK)).extend());
                                 ui.label(format!("{:.0}% of notes hit", s.hit_rate() * 100.0)).on_hover_text("Struck in time and in the right colour. The large figure also weighs how close each hit was.");
                                 ui.label(small(format!("best run: {} notes", s.max_combo)));
                             });
                         });
+                        if let Some(g) = &self.goal {
+                            goal_row(ui, g, since, st, sprite);
+                        }
                         verdict_bar(ui, s);
                         if s.great + s.ok > 4 {
                             ui.add_space(4.0);
@@ -882,7 +1022,7 @@ impl Play {
                         if b.clicked() {
                             ask = Some(Ask::Again);
                         }
-                        if let Some((a, b)) = rep.trouble.filter(|_| self.spec.parts.is_empty() && self.spec.repeats == 1) {
+                        if let Some((a, b)) = rep.trouble.filter(|_| self.spec.parts.is_empty() && self.spec.repeats == 1 && self.spec.ladder.is_none()) {
                             if button(ui, &format!("Loop {}–{} slowly", crate::analyze::clock(a), crate::analyze::clock(b)), Btn::Plain)
                                 .on_hover_text("The stretch with the most mistakes, starting at 75% and speeding up as you get it clean.")
                                 .clicked()
@@ -1254,6 +1394,46 @@ fn part_row(ui: &mut Ui, part: &drill::Section, h: &[Hit]) {
                     ui.label(small("(groups mostly began on the other side of the drum)"));
                 }
             }
+        }
+    });
+}
+
+/// Where the exercise stands: the seal if it is passed, the distance if not.
+fn goal_row(ui: &mut Ui, g: &Goal, t: f64, st: &Settings, sprite: mascot::Sprites) {
+    let still = st.reduced_motion;
+    let (mark, hits) = (crate::training::pass_mark(g.slot), crate::training::passes_on_hits(g.slot));
+    let what = if hits { "of notes hit" } else { "accuracy" };
+    let passed = g.score >= mark;
+    ui.horizontal(|ui| {
+        if passed && st.mascot {
+            let (r, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
+            mascot::stamp(ui.painter(), r.center(), 44.0, t, still || !g.first, sprite);
+            if g.first && !still && t < 0.8 {
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.vertical(|ui| {
+            ui.label(strong(format!("Exercise {:02}{}", g.slot, if passed { " passed" } else { "" })));
+            ui.label(small(format!("{:.0}% {what}; {:.0}% passes", (g.score * 100.0).floor(), mark * 100.0)));
+        });
+    });
+}
+
+/// One line per block of a ladder.
+fn blocks(ui: &mut Ui, l: &Ladder) {
+    Grid::new("blocks").num_columns(3).spacing(vec2(18.0, 4.0)).show(ui, |ui| {
+        for r in &l.rounds {
+            ui.label(RichText::new(format!("{:.0} BPM", r.bpm)).font(px(15.0)));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for i in 0..r.runs {
+                    let (q, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    let q = Rect::from_center_size(q.center(), vec2(13.0, 13.0));
+                    ui.painter().rect(q, 0.0, if i < r.whole { GREEN } else { SHADE }, Stroke::new(1.0, INDIGO), StrokeKind::Inside);
+                }
+            });
+            ui.label(small(format!("{}{}", r.line(), if r.unseen { " (never drilled)" } else { "" })));
+            ui.end_row();
         }
     });
 }

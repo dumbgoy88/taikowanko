@@ -39,7 +39,7 @@ sudo pacman -S --needed rust sdl3 rubberband sqlite ffmpeg pkgconf
 | Page | What it does |
 |---|---|
 | Home | The next sensible thing to do, 5/15/30-minute sessions, current focus |
-| Practice | Your six exercises, drills, single-note streams |
+| Practice | Your six exercises, runs that follow your tempo, drills, single-note streams |
 | My Charts | Every installed chart: contents, hard spots with reasons, easier versions, *Why these notes?*, local songs, chart generation |
 | Pattern Library | 36 patterns with counting, hands, animation, common mistakes and examples from your charts |
 | Technique | 12 short lessons: setup, grip, rebound, zones, sticking |
@@ -60,6 +60,9 @@ Practice → *Single-note streams* has drills made for it.
 
 **Keys.** Drum: `D F J K`. Pause: `Esc`. Restart: the key left of `1`. Full screen: `F11`.
 Outside of play the drum works the menus: rims step through buttons, centre presses them.
+
+**Coming back the next day.** After a colour-run drill Wanko keeps the pattern. A night later he
+holds it up on Home: play it once from memory, and the app sees what stayed.
 
 **Letting a friend play.** Home → *Switch player* → *Add a player*. Everyone has their own level,
 results, exercises and settings, and nothing one person plays counts for another. A new player gets

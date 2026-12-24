@@ -776,3 +776,280 @@ fn osu_plays_can_be_disowned_and_taken_back() {
     db.set(coach::OSU_PLAYS, &true).unwrap();
     assert_eq!(n(&db), 2);
 }
+
+// ---- colour runs, recall and sides -----------------------------------------------------------
+
+use taikowanko::plan;
+use taikowanko::runs::{self, Ladder, Round};
+
+fn block(l: &Ladder, right: usize, whole: usize) -> Round {
+    Round { bpm: l.bpm, right, notes: runs::NOTES, whole, runs: 4, unseen: l.unseen }
+}
+
+#[test]
+fn the_ladder_needs_two_clean_blocks_to_speed_up() {
+    let mut l = Ladder::new(5, 76.0, 6);
+    for (right, whole, bpm) in [(28, 4, 76.0), (26, 3, 80.0), (27, 3, 80.0), (26, 2, 80.0), (28, 4, 80.0)] {
+        l.record(block(&l, right, whole));
+        assert_eq!(l.bpm, bpm, "after {right} notes and {whole} whole runs");
+    }
+    // Six blocks and no more; then two undrilled runs at the tempo last held.
+    l.record(block(&l, 28, 4));
+    assert!(l.unseen && !l.done && l.bpm == 80.0, "{l:?}");
+    l.record(Round { notes: 14, runs: 2, ..block(&l, 11, 0) });
+    assert!(l.done && l.rounds.len() == 7);
+    assert!(l.verdict().contains("80 BPM") && l.verdict().contains("11 of 14"), "{}", l.verdict());
+}
+
+#[test]
+fn the_ladder_slows_down_and_gives_up_in_time() {
+    let mut l = Ladder::new(5, 76.0, 6);
+    l.record(block(&l, 21, 1));
+    assert_eq!(l.bpm, 72.0);
+    l.record(block(&l, 23, 1)); // rough, but holding: stay
+    assert_eq!((l.bpm, l.done), (72.0, false));
+    l.record(block(&l, 20, 0));
+    l.record(block(&l, 12, 0));
+    assert!(l.done && !l.unseen && l.rounds.len() == 4, "nothing was held, so nothing is checked: {l:?}");
+    let mut low = Ladder::new(5, 10.0, 6);
+    low.record(block(&low, 3, 0));
+    assert_eq!(low.bpm, 60.0);
+    let mut high = Ladder::new(5, 500.0, 6);
+    high.record(block(&high, 28, 4));
+    high.record(block(&high, 28, 4));
+    assert_eq!(high.bpm, 112.0);
+}
+
+#[test]
+fn every_block_is_four_whole_runs_of_seven() {
+    let mut l = Ladder::new(99, 76.0, 6);
+    let mut orders = std::collections::HashSet::new();
+    while !l.done {
+        let c = l.chart();
+        let g = groups(&c);
+        let want = if l.unseen { 2 } else { 4 };
+        assert!(g.len() == want && g.iter().all(|g| g.len == 7 && g.subdiv == Subdiv::Eighth), "{:?}", l.bars());
+        if !l.rounds.is_empty() && !l.unseen {
+            let mut b = l.bars();
+            orders.insert(b.concat());
+            b.sort();
+            b.dedup();
+            assert_eq!(b.len(), 4, "all four routes, each once");
+        }
+        // One slip in the second run: 27 notes and three whole runs.
+        let (h, _) = perform(&c, |i, _, _, _| (i != 9).then_some((wobble(i), true)));
+        let r = Round::of(l.bpm, &h, l.unseen);
+        assert_eq!((r.right, r.whole, r.runs), if l.unseen { (13, 1, 2) } else { (27, 3, 4) });
+        l.record(r);
+    }
+    assert!(orders.len() > 1, "the order must change or it is memorised instead of read");
+}
+
+#[test]
+fn recall_waits_a_night_and_then_longer() {
+    const H: i64 = 3600;
+    let (me, sam) = (Db::memory().unwrap(), Db::memory().unwrap());
+    let mut l = Ladder::new(5, 76.0, 3);
+    [(28, 4), (28, 4), (27, 3), (10, 1)].iter().for_each(|r| l.record(block(&l, r.0, r.1)));
+    runs::after_ladder(&me, &l, 1000).unwrap();
+    let m = runs::memory(&me);
+    assert_eq!(m.start, Some(80.0));
+    assert!(runs::due(&m, 1000 + 17 * H).is_none(), "the same evening proves nothing");
+    let p = runs::due(&m, 1000 + 19 * H).unwrap();
+    assert_eq!((p.bpm, p.right), (80.0, Some(27)));
+    assert_eq!(runs::memory(&sam), Default::default());
+    // The same tempo is played, so the two numbers can be compared.
+    let s = runs::recall_spec(&p);
+    assert!((s.chart.main_bpm() - 80.0).abs() < 1e-6 && s.chart.notes.len() == runs::NOTES && s.ladder.is_none());
+    // Left alone it stays due.
+    assert!(runs::due(&runs::memory(&me), 1000 + 400 * H).is_some());
+
+    let t = 1000 + 19 * H;
+    assert!(runs::recall_text(&p, 25, t).ends_with("It stayed.") && runs::recall_text(&p, 25, t).starts_with("Yesterday 27 of 28 at 80 BPM"));
+    assert!(runs::recall_text(&p, 25, t + 90 * H).starts_with("Last time"));
+    runs::after_recall(&me, &p, 25, t).unwrap();
+    let m = runs::memory(&me);
+    assert!(runs::due(&m, t + 70 * H).is_none() && runs::due(&m, t + 73 * H).is_some());
+    let p = m.probe.unwrap();
+    runs::after_recall(&me, &p, 15, t).unwrap();
+    let m = runs::memory(&me);
+    assert_eq!((m.start, m.probe.unwrap().wait), (Some(72.0), 18), "forgotten: slower, and asked again soon");
+
+    // A ladder that went nowhere lowers the start but does not invent a probe.
+    let mut l = Ladder::new(5, 72.0, 6);
+    [18, 18].iter().for_each(|r| l.record(block(&l, *r, 0)));
+    runs::after_ladder(&sam, &l, 0).unwrap();
+    assert_eq!(runs::memory(&sam), runs::Memory { start: Some(64.0), probe: None });
+}
+
+#[test]
+fn a_recall_block_from_the_first_round_is_not_compared() {
+    // The opening block repeats two routes, so its count says little about all four.
+    let db = Db::memory().unwrap();
+    let mut l = Ladder::new(5, 76.0, 2);
+    [(28, 4), (24, 1), (9, 0)].iter().for_each(|r| l.record(block(&l, r.0, r.1)));
+    runs::after_ladder(&db, &l, 0).unwrap();
+    let p = runs::memory(&db).probe.unwrap();
+    assert_eq!(p.right, None);
+    assert!(runs::recall_text(&p, 20, 0).starts_with("20 of 28"));
+}
+
+fn weak_runs(db: &mut Db) {
+    let c = drill_chart("runs", 80.0, bars_to_notes(&["DDKKDDK-", "KKDDKKD-", "DDK-----", "D-K-D-K-"].repeat(8), 80.0, 0.0));
+    let (h, j) = perform(&c, |i, _, g, _| Some((wobble(i), g.len() < 5 || i % 3 != 0)));
+    let summary = coach::summarize(&h, &j);
+    coach::save(db, &NewSession { chart_key: "k", title: "t", activity: "Song", speed: 1.0, config: Default::default(), summary, stars: 1.0, started: 5, hits: &h, simulated: false }).unwrap();
+}
+
+#[test]
+fn sessions_spend_their_time_on_what_is_weak() {
+    let titles = |db: &Db, len, now| plan::build(db, len, now).unwrap().steps.into_iter().map(|s| s.title).collect::<Vec<_>>();
+    let mut db = Db::memory().unwrap();
+    let fresh = titles(&db, plan::Length::Standard, 86_400);
+    assert!(fresh.iter().any(|t| t.starts_with("One pattern")) && !fresh.contains(&"Colour runs".to_string()));
+    weak_runs(&mut db);
+    for len in [plan::Length::Quick, plan::Length::Standard] {
+        let t = titles(&db, len, 86_400);
+        assert!(t.contains(&"Colour runs".to_string()) && !t.iter().any(|t| t.starts_with("One pattern") || t.starts_with("The same shape")), "{t:?}");
+    }
+    // What is remembered is asked before the warm-up, or it would measure the warm-up.
+    let mut l = Ladder::new(5, 76.0, 1);
+    [(28, 4), (12, 1)].iter().for_each(|r| l.record(block(&l, r.0, r.1)));
+    runs::after_ladder(&db, &l, 0).unwrap();
+    assert_eq!(titles(&db, plan::Length::Quick, 86_400)[0], "What stayed");
+    assert_eq!(titles(&db, plan::Length::Quick, 3600)[0], "Warm-up");
+}
+
+#[test]
+fn the_sides_drill_takes_turns_and_only_speeds_up_when_shared() {
+    use taikowanko::settings::Settings;
+    use taikowanko::ui::play::{Aids, hands_for};
+    let s = plan::sides_spec(72.0);
+    let g = groups(&s.chart);
+    for dominant in [Hand::R, Hand::L] {
+        let h = hands_for(&s.chart, &g, &s.parts, &Settings { dominant, ..Default::default() });
+        let text: String = h.iter().map(|h| h.letter()).collect();
+        assert_eq!(text, "LRLRLRLRLRLRLRLRLRLRLR"[..11].to_string() + "RLRLRLRLRLR" + "LRLRLRLRLRL" + "RLRLRLRLRLR", "whichever hand is stronger");
+    }
+    assert_eq!((s.chart.notes.len(), s.aids), (44, Aids::Hands));
+    let db = Db::memory().unwrap();
+    plan::after_sides(&db, 72.0, 0.97, 0.4).unwrap();
+    plan::after_sides(&db, 72.0, 0.6, 1.0).unwrap();
+    assert_eq!(plan::sides_bpm(&db), 72.0);
+    (0..9).for_each(|_| plan::after_sides(&db, 72.0, 0.95, 0.9).unwrap());
+    assert_eq!(plan::sides_bpm(&db), 76.0, "playing 72 nine times is still 72");
+    (0..9).for_each(|_| plan::after_sides(&db, plan::sides_bpm(&db), 0.95, 0.9).unwrap());
+    assert_eq!(plan::sides_bpm(&db), 92.0);
+}
+
+#[test]
+fn the_assessment_still_restarts_the_lead_after_each_pause() {
+    use taikowanko::ui::play::hands_for;
+    let (c, parts) = assessment(92.0, Hand::R);
+    let h = hands_for(&c, &groups(&c), &parts, &Default::default());
+    let of = |label: &str| -> String {
+        let p = parts.iter().find(|p| p.label == label).unwrap();
+        c.note_range(p.start, p.end).map(|i| h[i].letter()).collect()
+    };
+    assert_eq!((of("Your leading hand").as_str(), of("Your other hand").as_str()), ("RLRRLRRLRRLR", "LRLLRLLRLLRL"));
+}
+
+#[test]
+fn the_large_note_lesson_has_large_notes_everywhere() {
+    use taikowanko::encyclopedia::LESSONS;
+    let l = LESSONS.iter().find(|l| l.title == "Large notes").unwrap();
+    for secs in [None, Some(60.0)] {
+        assert!(plan::lesson_spec(l, secs).unwrap().chart.notes.iter().all(|n| n.big));
+    }
+}
+
+#[test]
+fn a_changed_habit_shows_within_one_long_song() {
+    let c = drill_chart("long", 120.0, bars_to_notes(&["D-K-D-K-"; 250], 120.0, 0.0));
+    let (mut h, _) = perform(&c, |i, _, _, _| Some((wobble(i), true)));
+    assert!(h.len() == 1000);
+    // Only the right half at first, then properly shared for the last 600.
+    h.iter_mut().take(400).for_each(|x| x.zone = Some(if x.kind == Kind::Don { Zone::RightDon } else { Zone::RightKa }));
+    h.iter_mut().enumerate().skip(400).for_each(|(i, x)| x.zone = Some([Zone::LeftDon, Zone::RightKa, Zone::RightDon, Zone::LeftKa][i % 4]));
+    assert!(coach::insights(&h).iter().all(|i| !i.text.contains("half of the drum")));
+    h.iter_mut().skip(400).for_each(|x| x.zone = Some(Zone::RightDon));
+    assert!(coach::insights(&h).iter().any(|i| i.text.contains("right half of the drum")));
+}
+
+#[test]
+fn nobody_recovers_in_yesterdays_song() {
+    let mut db = Db::memory().unwrap();
+    let c = drill_chart("s", 100.0, bars_to_notes(&["D-K-D-K-"; 6], 100.0, 0.0));
+    // Seven short songs that each end on a missed note.
+    for started in 0..7 {
+        let (h, j) = perform(&c, |i, _, _, _| (i != 23).then_some((wobble(i), true)));
+        let summary = coach::summarize(&h, &j);
+        coach::save(&mut db, &NewSession { chart_key: "k", title: "t", activity: "Song", speed: 1.0, config: Default::default(), summary, stars: 1.0, started, hits: &h, simulated: false }).unwrap();
+    }
+    let t = coach::insights(&coach::recent_hits(&db, 9).unwrap());
+    assert!(t.iter().all(|i| !i.text.contains("recover")), "{t:#?}");
+}
+
+#[test]
+fn wanko_only_reacts_to_things_that_happened() {
+    use taikowanko::ui::mascot::{Reaction, reaction};
+    let c = drill_chart("runs", 90.0, bars_to_notes(&["DDKKDDK-", "KKDDKKD-", "DKDDKDD-", "KDKKDKK-"], 90.0, 0.0));
+    let play = |f: &dyn Fn(usize) -> bool| perform(&c, |i, _, _, _| f(i).then_some((wobble(i), true))).0;
+    // The last whole run is the one on the fan.
+    assert_eq!(reaction(false, &play(&|i| i != 25), 0.9), Reaction::Fan("DKDDKDD".into()));
+    // Every run broken, but seven clean notes after a slip.
+    assert_eq!(reaction(false, &play(&|i| i != 3 && i != 11 && i != 19 && i != 27), 0.8), Reaction::Nod);
+    assert_eq!(reaction(false, &play(&|i| i % 4 != 0), 0.7), Reaction::Plain("neutral"));
+    assert_eq!(reaction(true, &play(&|_| true), 1.0), Reaction::Stamp);
+    // Three runs are too few to make something of.
+    let short: Vec<Hit> = play(&|_| true).into_iter().take(21).collect();
+    assert_eq!(reaction(false, &short, 1.0), Reaction::Plain("proud"));
+}
+
+#[test]
+fn an_open_loop_always_ends() {
+    use taikowanko::ui::play::loop_over;
+    for ramp in [true, false] {
+        assert_eq!((loop_over(ramp, false, 7), loop_over(ramp, false, 8)), (None, Some(true)));
+    }
+    assert_eq!((loop_over(true, true, 0), loop_over(false, true, 0)), (None, Some(false)));
+}
+
+#[test]
+fn recall_is_only_offered_to_cold_hands() {
+    const H: i64 = 3600;
+    let db = Db::memory().unwrap();
+    let mut l = Ladder::new(5, 76.0, 2);
+    [(28, 4), (27, 3), (9, 0)].iter().for_each(|r| l.record(block(&l, r.0, r.1)));
+    runs::after_ladder(&db, &l, 0).unwrap();
+    let m = runs::memory(&db);
+    let played = |started| coach::Session {
+        id: 0, started, chart_key: "k".into(), title: String::new(), activity: "Song".into(), speed: 1.0,
+        config: Default::default(), summary: Default::default(), stars: 1.0,
+    };
+    assert!(runs::offered(&m, &[], 20 * H).is_some() && runs::offered(&m, &[played(18 * H)], 20 * H).is_some());
+    assert!(runs::offered(&m, &[played(20 * H - 600)], 20 * H).is_none());
+    // A second try keeps the old number and waits for another night.
+    runs::postpone(&db, &m.probe.unwrap(), 20 * H).unwrap();
+    let after = runs::memory(&db);
+    assert_eq!((after.start, after.probe.unwrap().right), (m.start, Some(27)));
+    assert!(runs::due(&after, 37 * H).is_none() && runs::due(&after, 39 * H).is_some());
+}
+
+#[test]
+fn an_old_pass_is_never_forgotten() {
+    use taikowanko::training::{Exercise, best};
+    let mut db = Db::memory().unwrap();
+    let t = Exercise { slot: 1, key: "k".into(), info: Default::default() };
+    assert_eq!(best(&db, &t), 0.0);
+    play_something(&mut db, "Exercise");
+    let was = best(&db, &t);
+    assert!(was > 0.8);
+    let (h, j) = perform(&busy(), |_, _, _, _| None);
+    let summary = coach::summarize(&h, &j);
+    for started in 100..400 {
+        coach::save(&mut db, &NewSession { chart_key: "other", title: "t", activity: "Song", speed: 1.0, config: Default::default(), summary: summary.clone(), stars: 2.0, started, hits: &h[..1], simulated: false }).unwrap();
+    }
+    assert!(coach::sessions(&db, 200).unwrap().iter().all(|s| s.chart_key != "k"));
+    assert_eq!(best(&db, &t), was);
+}
