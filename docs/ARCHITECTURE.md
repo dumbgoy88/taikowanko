@@ -1,0 +1,49 @@
+# Architecture
+
+One Rust binary. SDL3 for window, input and audio; egui on OpenGL for drawing; SQLite for storage;
+FFmpeg as a subprocess for decoding; Rubber Band for slow playback; rosu-pp for star ratings.
+
+```
+realm, chart, osr      read osu! files          (no writing, no UI)
+pattern, analyze       groups, statistics, hard spots
+simplify, training     easier versions, the practice set
+judge, coach, plan     judging, feedback, sessions
+audio, music           transport and clock, onsets and tempo
+library, db            index and storage
+mapgen, export         generator subprocess, .osz
+ui/                    screens; ui/play.rs is the lane
+```
+
+## Decisions
+
+**SDL3 instead of winit.** SDL stamps key events with the time Wayland reports, so a hit is judged by
+when it happened and not by when a frame got round to it. Buffer swaps never block; the loop draws on
+its own schedule and handles drum hits, including their sound, between frames.
+
+**The sound card is the clock.** The audio callback records how many frames the device has taken and
+when. A smoothed line through those points gives the song position. Nothing is added up per frame, so
+dropped frames cannot cause drift. On this machine: 0.15 ms worst deviation over ten seconds.
+
+**Slow playback is rendered beforehand.** A stretched copy of the needed passage is made on another
+thread, so its length is exact and the transport stays simple. Loops only stretch their own few
+seconds.
+
+**A small Realm reader.** The official libraries need .NET or Node and take locks. `realm.rs` parses
+an in-memory copy (formats 20–24) and refuses anything it does not recognise. It was checked against
+the official JavaScript library on this database: 110 sets, 1468 file entries, identical.
+
+**One judge.** Live play, replay analysis and tests use the same code.
+
+**Generator as a child process.** Mapperatorinator keeps its own Python environment. It is started
+offline, can be cancelled, and its results are cached by song, target and variation.
+
+## Threads
+
+Main: input, judging, drawing. Audio callback: mixing only. Workers: indexing, decoding and
+stretching, song analysis, generation. Workers open their own database connection.
+
+## Storage
+
+`~/.local/share/taikowanko/taikowanko.sqlite`, versioned with `PRAGMA user_version`. `charts` is a
+cache and can be rebuilt; `sessions` and `hits` are the history. Scripted runs are stored with
+`simulated = 1` and never counted.

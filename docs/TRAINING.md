@@ -1,0 +1,65 @@
+# How the training works
+
+## Practice set
+
+Six exercises, chosen from your native charts and simplified to a target rating.
+
+| # | Focus | Target | Rhythm | Colours |
+|---|---|---|---|---|
+| 1 | Comfortable reading | 1.0–1.3 | beats, 8ths | one per group, or as charted |
+| 2 | Centre and rim transitions | 1.2–1.5 | beats, 8ths | as charted |
+| 3 | Three-note burst recognition | 1.4–1.7 | 8ths + bursts of 3 | one per burst |
+| 4 | Mixed-colour bursts | 1.5–1.8 | 8ths + bursts of 3 | one switch, or as charted |
+| 5 | Combinations and recovery | 1.7–2.0 | bursts of 3–5 | as charted |
+| 6 | Controlled challenge | 1.9–2.2 | bursts of 3–5 | as charted |
+
+All ranges move with your working level and the assessment (by −0.25 to +0.75★). If bursts were
+shaky in the assessment, tighter ones are left out. Songs are preferred when you have played them,
+when they are Vocaloid tracks, and when the pulse is steady and not too fast.
+
+## Simplification
+
+Notes are only removed, never moved or added, so the mapper's timing survives.
+
+1. Each note gets a weight: downbeat, beat 3, beats 2 and 4, "&", "e"/"a"; plus accents, large
+   notes, and the first and last note of a group.
+2. The strongest notes are kept first, as long as the spacing allowed by the rhythm level holds.
+3. Kept bursts are trimmed so that they end on their strongest note. In "gradual" mode there are
+   none at the start, then every third, every second, then all.
+4. "Lighter" thins the same bars of every four, so repeated phrases stay alike.
+
+Colour is a separate step: Don only, Ka only, two-bar runs, one colour per group, one switch per
+group, or as charted. Scroll speed is made constant and drumrolls are removed.
+
+## Bursts and triplets
+
+A *burst* here is three or more notes a quarter-beat apart ("1 e &" and then silence). A *triplet* is
+three notes that divide the whole beat evenly ("1 trip let") and lead straight into the next. Songs
+written above 215 BPM are read at half that, so "16th" always means the same physical thing.
+
+## What the coach may say
+
+Every statement needs a minimum sample and a clear difference, and shows its numbers.
+
+| Statement | Needs |
+|---|---|
+| Kind of mistake (never struck / wrong zone) | 8 mistakes, over 60% / 50% of one kind |
+| Early or late on average | 40 hits, more than 9 ms, statistically clear |
+| Rushing or dragging within a group | 10 groups, more than 10 ms relative to the first note |
+| Switching colours, centre against rim | 24 notes each, matched by spacing |
+| One pattern against others | 6 groups each at similar speed; below 15 it says "Early sign" |
+| Recovery | 6 slips |
+
+osu! only allows the oldest note to be hit. Practice credits the note you were clearly aiming at, so
+that one skipped note does not make the next three look early.
+
+Drum side is not treated as hand. Only the two assessment parts that prescribe a hand look at it, and
+then only to say which side the groups began on.
+
+**Working level**: recent full plays at normal speed, weighted towards the latest. 90% on a chart
+means its rating is your level; every 10% above or below counts for about 0.3★.
+
+## Sessions
+
+Playing time without breaks and reading: about 3½, 9 and 17 minutes, which comes to roughly 5, 13 and
+25 in practice. Each step says why it is there and can be skipped.

@@ -1,0 +1,53 @@
+# Progress
+
+State on 23 December 2026: first usable release. All five phases are in place.
+
+## Works, and how it was checked
+
+| Area | Check |
+|---|---|
+| Reading osu!lazer | 110 sets, 1468 files, identical to the official Realm library |
+| Judging | osu!'s own counts reproduced exactly on 5 of 6 local replays, one hit off on the sixth |
+| Star ratings | within 0.012★ of lazer below 2.6★ (80 charts) |
+| Audio clock | 0.15 ms worst deviation on the real PipeWire/HDMI output |
+| Slow playback | drum attacks stay within about 1 ms at 50–90% |
+| Frame pacing | real Wayland window, 4K at scale 2: 8.33 ms median, 8.38 ms at the 99th percentile |
+| Idle cost | about 1.4% of one core on Home |
+| Practice set | six charts from the installed library, each inside its target range |
+| Generator | two 90 s charts from a local FLAC through the installed Mapperatorinator, plus a cancelled run |
+| Whole flow | assessment, song, loop and results played by a scripted player through the real input path |
+| Tests | 44 automated tests on synthetic data |
+
+## Not verified
+
+- **Nobody has hit the real drum yet.** It is detected, and its bindings match osu!'s, but every input
+  so far was simulated. Zones, double triggers and feel need you.
+- Calibration has only been exercised by its unit test.
+- osu!stable, Flatpak and Wine locations follow known layouts, but only lazer exists on this machine.
+- Game-pad modes of the drum (Switch, Xbox) are supported in code and untested.
+- Whether the lessons and exercises actually help. That is what the next weeks are for.
+
+## Known limits
+
+- Ratings above about 3★ differ slightly from the newest lazer algorithm. Original charts show
+  lazer's own value; simplified ones are calculated here.
+- "What it might mean" in *Why these notes?* is guesswork from loudness in three bands. It cannot
+  tell a voice from a guitar, and says so.
+- Tempo detection for songs without charts assumes one steady tempo. Corrections are saved.
+- Replays played with mods are skipped.
+- Scroll changes in charts are always flattened during practice.
+- TJA is not supported.
+
+## Ideas for later
+
+- Follow a chart's own scroll speed as an option, to prepare for osu!.
+- Compare recordings of the same exercise over weeks.
+- A second practice set at the next level, once this one is passed (the app already offers it).
+- TJA import.
+
+## Decisions worth remembering
+
+- The project lives in `taikowanko/` inside the existing `osumap` repository. The loose scripts, logs
+  and songs next to it were left alone and are not committed.
+- Practice credits the note you aimed at, not the oldest one as osu! does (docs/TRAINING.md).
+- 16th notes must not overlap on the lane at the default zoom. Reading bursts is the whole point.
