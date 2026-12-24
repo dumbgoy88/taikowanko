@@ -1,8 +1,12 @@
+pub mod analyze;
 pub mod audio;
 pub mod chart;
+pub mod db;
 pub mod difficulty;
 pub mod judge;
+pub mod library;
 pub mod music;
 pub mod osr;
 pub mod pattern;
 pub mod realm;
+pub mod simplify;
