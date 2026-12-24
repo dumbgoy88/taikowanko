@@ -9,7 +9,7 @@ pattern, analyze       groups, statistics, hard spots
 simplify, training     easier versions, the practice set
 judge, coach, plan     judging, feedback, sessions
 audio, music           transport and clock, onsets and tempo
-library, db            index and storage
+library, db, profiles  index, storage, players
 mapgen, export         generator subprocess, .osz
 ui/                    screens; ui/play.rs is the lane
 ```
@@ -37,6 +37,11 @@ the official JavaScript library on this database: 110 sets, 1468 file entries, i
 **Generator as a child process.** Mapperatorinator keeps its own Python environment. It is started
 offline, can be cancelled, and its results are cached by song, target and variation.
 
+**A database per player.** Keeping players apart by a column would need every query, now and later, to
+remember it. Separate files cannot leak. The cost is a copy of the chart index, about 1.5 MB, made
+when a player is added. Background work opens the database it was started from, so switching players
+in the middle never files a result under the wrong name.
+
 ## Threads
 
 Main: input, judging, drawing. Audio callback: mixing only. Workers: indexing, decoding and
@@ -47,3 +52,6 @@ stretching, song analysis, generation. Workers open their own database connectio
 `~/.local/share/taikowanko/taikowanko.sqlite`, versioned with `PRAGMA user_version`. `charts` is a
 cache and can be rebuilt; `sessions` and `hits` are the history. Scripted runs are stored with
 `simulated = 1` and never counted.
+
+That file belongs to the first player. Others have the same thing in `profiles/p2/`, `profiles/p3/` and
+so on, with their name inside the database. Chart files in `charts/` are named by content and shared.

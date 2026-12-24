@@ -17,6 +17,7 @@ pub mod music;
 pub mod osr;
 pub mod pattern;
 pub mod plan;
+pub mod profiles;
 pub mod realm;
 pub mod settings;
 pub mod simplify;

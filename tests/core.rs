@@ -683,3 +683,96 @@ fn coach_notices_an_idle_side_and_weak_long_runs() {
     assert!(t.iter().any(|i| i.text.contains("right half of the drum")), "{t:#?}");
     assert!(coach::insights(&even).iter().all(|i| !i.text.contains("half of the drum")));
 }
+
+// ---- players ---------------------------------------------------------------------------------
+
+fn play_something(db: &mut Db, activity: &str) {
+    let c = busy();
+    let (h, j) = perform(&c, |i, _, _, _| (i % 9 != 0).then_some((wobble(i), true)));
+    let summary = coach::summarize(&h, &j);
+    coach::save(db, &NewSession { chart_key: "k", title: "t", activity, speed: 1.0, config: Default::default(), summary, stars: 2.0, started: 5, hits: &h, simulated: false }).unwrap();
+}
+
+#[test]
+fn a_friend_starts_fresh_and_cannot_touch_my_results() {
+    use taikowanko::profiles::{MAIN, Profiles};
+    use taikowanko::settings::Settings;
+    let t = Tmp::new("players");
+    let all = Profiles::at(t.0.join("data"));
+    write_set(&t.0.join("songs"), "one", &busy());
+    let mut me = all.open(MAIN).unwrap();
+    library::index(&mut me, &[Source { kind: SourceKind::Folder, path: t.0.join("songs"), enabled: true }], &Progress::default()).unwrap();
+    let set = library::entries(&me, "").unwrap()[0].set_key.clone();
+    library::set_excluded(&me, &set, true).unwrap();
+    play_something(&mut me, "Song");
+    play_something(&mut me, "osu! play");
+    me.set("assessment_done", &true).unwrap();
+    let st = Settings { audio_offset: 61.0, calibrated: true, dominant: Hand::L, ..Default::default() };
+    me.set("settings", &st).unwrap();
+    let before = (coach::sessions(&me, 99).unwrap().len(), coach::estimate_level(&me).stars, coach::advise(&me));
+
+    let id = all.create("  Sam ", &me, &st).unwrap();
+    all.set_active(&id).unwrap();
+    let mut sam = all.open(&id).unwrap();
+    assert!(coach::sessions(&sam, 99).unwrap().is_empty());
+    assert_eq!(all.list()[1].stars, None, "a starting guess is not shown as a level");
+    assert_eq!(coach::advise(&sam).action, coach::Action::Assessment);
+    let s: Settings = sam.get("settings").unwrap();
+    assert_eq!((s.audio_offset, s.calibrated, s.dominant), (61.0, true, Hand::R), "the drum's setup carries over, tastes do not");
+    let e = library::entries(&sam, "").unwrap();
+    assert!(e.len() == 1 && !e[0].excluded && e[0].load().is_ok(), "songs are there without another scan");
+    // Somebody else's osu! account: not even looked at.
+    assert_eq!(coach::import_replays(&mut sam, &t.0.join("nowhere")).unwrap(), 0);
+
+    for _ in 0..5 {
+        play_something(&mut sam, "Song");
+    }
+    assert_eq!(coach::sessions(&sam, 99).unwrap().len(), 5);
+    assert_eq!((coach::sessions(&me, 99).unwrap().len(), coach::estimate_level(&me).stars, coach::advise(&me)), before);
+
+    let l = all.list();
+    assert_eq!(l.iter().map(|p| (p.name.as_str(), p.sessions)).skip(1).collect::<Vec<_>>(), [("Sam", 5)]);
+    assert!(l[1].stars.is_some() && all.list()[0].stars.is_some());
+    assert_eq!((l[0].id.as_str(), l[0].sessions, all.active()), (MAIN, 1, id.clone()));
+
+    // Removing: never the first player, never whoever is playing.
+    assert!(all.remove(MAIN).is_err() && all.remove(&id).is_err() && all.remove("../data").is_err());
+    all.set_active(MAIN).unwrap();
+    all.remove(&id).unwrap();
+    assert_eq!(all.ids(), [MAIN]);
+    assert!(all.open(&id).is_err(), "a removed player is not quietly recreated");
+    assert_eq!(coach::sessions(&me, 99).unwrap().len(), before.0);
+}
+
+#[test]
+fn player_names_are_kept_distinct() {
+    use taikowanko::profiles::{MAIN, Profiles};
+    let t = Tmp::new("names");
+    let all = Profiles::at(t.0.clone());
+    let me = all.open(MAIN).unwrap();
+    all.rename(MAIN, "Me").unwrap();
+    let a = all.create("", &me, &Default::default()).unwrap();
+    let b = all.create(" ", &me, &Default::default()).unwrap();
+    assert_eq!(all.list().iter().map(|p| p.name.clone()).collect::<Vec<_>>(), ["Me", "Guest", "Guest 2"]);
+    assert!(all.create("me", &me, &Default::default()).is_err() && all.rename(&a, "guest 2").is_err());
+    assert!(all.create(&"x".repeat(25), &me, &Default::default()).is_err());
+    assert_eq!(all.ids().len(), 3, "a refused name leaves nothing behind");
+    all.rename(&a, "GUEST").unwrap(); // only the letter case changes
+    assert_eq!((all.find("guest").unwrap(), all.find("Guest 2").unwrap()), (a, b));
+    assert!(all.find("nobody").is_err());
+    all.set_active("p9").unwrap();
+    assert_eq!(all.active(), MAIN, "a vanished player falls back to the first");
+}
+
+#[test]
+fn osu_plays_can_be_disowned_and_taken_back() {
+    let mut db = Db::memory().unwrap();
+    play_something(&mut db, "osu! play");
+    play_something(&mut db, "Song");
+    let n = |db: &Db| coach::sessions(db, 9).unwrap().len();
+    assert_eq!(n(&db), 2);
+    db.set(coach::OSU_PLAYS, &false).unwrap();
+    assert_eq!(n(&db), 1);
+    db.set(coach::OSU_PLAYS, &true).unwrap();
+    assert_eq!(n(&db), 2);
+}

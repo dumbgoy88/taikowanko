@@ -397,8 +397,8 @@ fn probe(path: &std::path::Path) -> (String, String) {
     (get("title").unwrap_or(stem), get("artist").unwrap_or_default())
 }
 
-pub fn analyse_song(path: std::path::PathBuf) -> anyhow::Result<Song> {
-    let db = crate::db::Db::open_default()?;
+pub fn analyse_song(db: &std::path::Path, path: std::path::PathBuf) -> anyhow::Result<Song> {
+    let db = crate::db::Db::open(db)?;
     let m = std::fs::metadata(&path)?;
     let stamp = format!("{}-{:?}", m.len(), m.modified().ok());
     let key = path.display().to_string();
@@ -475,7 +475,8 @@ fn song_view(app: &mut App, ui: &mut Ui) {
                         v.sort_by_key(|p| (p.is_file(), p.file_name().map(|n| n.to_string_lossy().to_lowercase())));
                         app.charts.browse = Some(v);
                     } else if p.is_file() {
-                        app.charts.song_job = Some(Job::spawn(move |_| analyse_song(p)));
+                        let db = app.db.path.clone();
+                        app.charts.song_job = Some(Job::spawn(move |_| analyse_song(&db, p)));
                     } else {
                         app.say("That path does not exist. If it is on another drive, check that it is mounted.");
                     }
@@ -499,7 +500,8 @@ fn song_view(app: &mut App, ui: &mut Ui) {
                         v.sort_by_key(|p| (p.is_file(), p.file_name().map(|n| n.to_string_lossy().to_lowercase())));
                         app.charts.browse = Some(v);
                     } else {
-                        app.charts.song_job = Some(Job::spawn(move |_| analyse_song(p)));
+                        let db = app.db.path.clone();
+                        app.charts.song_job = Some(Job::spawn(move |_| analyse_song(&db, p)));
                     }
                 }
             });
@@ -632,9 +634,11 @@ fn generator(app: &mut App, ui: &mut Ui, s: &Song) {
                 seed: app.charts.seed,
                 limit_s: app.charts.short.then_some(90),
             };
+            let db = app.db.path.clone();
             app.gen_job = Some(Job::spawn(move |p| {
+                let db = crate::db::Db::open(&db)?;
                 let (raw, _) = mapgen::generate(&i, &r, p)?;
-                mapgen::adopt(&crate::db::Db::open_default()?, &raw, &r)
+                mapgen::adopt(&db, &raw, &r)
             }));
         }
     });

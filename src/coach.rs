@@ -484,10 +484,17 @@ impl Session {
     }
 }
 
+/// Whether the osu! plays on this computer are this player's. Kept apart from the settings because
+/// queries read it too. Turning it off hides plays already imported; nothing is deleted.
+pub const OSU_PLAYS: &str = "osu_plays";
+
+/// SQL condition on `sessions`: played by this person, for real.
+pub const OWN: &str = "simulated=0 AND (activity<>'osu! play' OR COALESCE((SELECT value FROM kv WHERE key='osu_plays'),'true')='true')";
+
 pub fn sessions(db: &Db, limit: usize) -> Result<Vec<Session>> {
-    let mut q = db.conn.prepare(
-        "SELECT id,started,chart_key,title,activity,speed,config,summary,stars FROM sessions WHERE simulated=0 ORDER BY started DESC, id DESC LIMIT ?1",
-    )?;
+    let mut q = db.conn.prepare(&format!(
+        "SELECT id,started,chart_key,title,activity,speed,config,summary,stars FROM sessions WHERE {OWN} ORDER BY started DESC, id DESC LIMIT ?1",
+    ))?;
     let v = q.query_map([limit as i64], |r| {
         Ok(Session {
             id: r.get(0)?,
@@ -521,6 +528,9 @@ pub fn recent_hits(db: &Db, sessions_back: usize) -> Result<Vec<Hit>> {
 
 /// Import local osu!lazer taiko plays once. Returns how many were new.
 pub fn import_replays(db: &mut Db, lazer_root: &std::path::Path) -> Result<usize> {
+    if db.get(OSU_PLAYS) == Some(false) {
+        return Ok(0);
+    }
     let ix = crate::library::lazer_index(lazer_root)?;
     let mut new = 0;
     for s in ix.scores.iter().filter(|s| s.ruleset == "taiko") {

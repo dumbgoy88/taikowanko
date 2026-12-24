@@ -9,7 +9,7 @@ use sdl3::keyboard::{Keycode, Mod};
 use std::sync::Arc;
 use std::time::Duration;
 use taikowanko::audio::{Engine, sdl3_ticks_ns};
-use taikowanko::db::Db;
+use taikowanko::profiles::Profiles;
 use taikowanko::settings::{Bind, Settings};
 use taikowanko::ui::App;
 use taikowanko::{coach, library};
@@ -21,24 +21,34 @@ usage: taikowanko            open the app
        taikowanko coach      print what recent playing suggests
        taikowanko --help
 
+Add --player NAME in front of any of these to choose whose results to use.
+Without it, commands use whoever played last and the app asks if there are several.
+
 Data lives in ~/.local/share/taikowanko (set TAIKOWANKO_DATA to use another folder).";
 
 fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut named = None;
+    if args.first().is_some_and(|a| a == "--player") {
+        anyhow::ensure!(args.len() > 1, "--player needs a name");
+        named = Some(Profiles::default().find(&args[1])?);
+        args.drain(..2);
+    }
+    let player = || named.clone().unwrap_or_else(|| Profiles::default().active());
     match args.first().map(|s| s.as_str()) {
         Some("-h" | "--help") => println!("{HELP}"),
-        Some("scan") => scan()?,
-        Some("coach") => coach_cli()?,
+        Some("scan") => scan(&player())?,
+        Some("coach") => coach_cli(&player())?,
         // Development aid: render a screen off-screen and save it. See docs/DEVELOPMENT.md.
-        Some("shot") => shot::run(&args[1..])?,
+        Some("shot") => shot::run(&args[1..], &player())?,
         Some(x) => return Err(anyhow!("unknown option {x}\n\n{HELP}")),
-        None => gui()?,
+        None => gui(&player(), named.is_some())?,
     }
     Ok(())
 }
 
-fn scan() -> Result<()> {
-    let mut db = Db::open_default()?;
+fn scan(player: &str) -> Result<()> {
+    let mut db = Profiles::default().open(player)?;
     let sources = library::discover();
     for s in &sources {
         println!("{:<12} {}", s.label(), s.path.display());
@@ -52,8 +62,10 @@ fn scan() -> Result<()> {
     Ok(())
 }
 
-fn coach_cli() -> Result<()> {
-    let db = Db::open_default()?;
+fn coach_cli(player: &str) -> Result<()> {
+    let all = Profiles::default();
+    let db = all.open(player)?;
+    println!("{}", all.name(player, &db));
     let l = coach::estimate_level(&db);
     println!("Working level about {:.2} stars", l.stars);
     for i in coach::insights(&coach::recent_hits(&db, 12)?) {
@@ -154,7 +166,7 @@ impl Drop for Gfx {
     }
 }
 
-fn gui() -> Result<()> {
+fn gui(player: &str, chosen: bool) -> Result<()> {
     // KDE matches the window to its launcher by this id.
     sdl3::hint::set("SDL_APP_ID", "taikowanko");
     sdl3::hint::set("SDL_APP_NAME", "Taikowanko");
@@ -163,17 +175,19 @@ fn gui() -> Result<()> {
     let audio = sdl.audio().ok();
     let joy = sdl.joystick().ok();
     let mut pads = Vec::new();
-    let db = Db::open_default().context("opening the practice database")?;
-    let buffer = db.get::<Settings>("settings").unwrap_or_default().buffer;
+    let buffer = Profiles::default().open(player).context("opening the practice database")?.get::<Settings>("settings").unwrap_or_default().buffer;
     let engine = Engine::new(audio.as_ref(), buffer);
     let mut g = Gfx::new(&video, (1280, 820))?;
-    let mut app = App::new(&g.ctx, db, engine);
+    let mut app = App::new(&g.ctx, player, engine)?;
     if std::env::var("TAIKOWANKO_DEBUG").is_ok_and(|v| v == "demo") {
         // Silent autoplay, used to measure frame pacing on a real display.
         (app.simulated, app.st.hit_volume, app.st.tick_volume) = (true, 0.0, 0.0);
         let mut s = taikowanko::plan::reading_spec(3, 90.0, 12);
         s.demo = true;
         app.start(s, taikowanko::ui::Purpose::Free);
+    } else if !chosen && Profiles::default().ids().len() > 1 {
+        // The likeliest way to spoil somebody's results is to forget to switch.
+        app.ask_player(true);
     }
     let mut pump = sdl.event_pump()?;
     let (mut events, mut mods) = (Vec::<E>::new(), Modifiers::NONE);

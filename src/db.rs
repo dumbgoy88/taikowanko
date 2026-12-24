@@ -31,6 +31,8 @@ const MIGRATIONS: &[&str] = &[
 
 pub struct Db {
     pub conn: Connection,
+    /// Where it lives, so background work can open the same one even if the player changes meanwhile.
+    pub path: PathBuf,
 }
 
 pub fn data_dir() -> PathBuf {
@@ -50,20 +52,16 @@ impl Db {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
         }
-        Self::init(Connection::open(path).with_context(|| format!("opening {}", path.display()))?)
-    }
-
-    pub fn open_default() -> Result<Db> {
-        Self::open(&data_dir().join("taikowanko.sqlite"))
+        Self::init(Connection::open(path).with_context(|| format!("opening {}", path.display()))?, path)
     }
 
     pub fn memory() -> Result<Db> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, Path::new(""))
     }
 
-    fn init(conn: Connection) -> Result<Db> {
+    fn init(conn: Connection, path: &Path) -> Result<Db> {
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000;")?;
-        let mut db = Db { conn };
+        let mut db = Db { conn, path: path.into() };
         db.migrate(MIGRATIONS.len())?;
         Ok(db)
     }
@@ -77,6 +75,29 @@ impl Db {
             tx.pragma_update(None, "user_version", i as i64 + 1)?;
             tx.commit()?;
         }
+        Ok(())
+    }
+
+    /// Take over what `from` knows about songs and charts, but nothing about how they were played.
+    pub fn copy_library(&self, from: &Db) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (table, filter) in [
+            ("charts", "WHERE kind IN ('native','converted','generated')"),
+            ("songs", ""),
+            ("kv", "WHERE key LIKE 'info:generated:%'"),
+        ] {
+            let mut q = from.conn.prepare(&format!("SELECT * FROM {table} {filter}"))?;
+            let n = q.column_count();
+            let mut put = tx.prepare(&format!("INSERT INTO {table}({}) VALUES({})", q.column_names().collect::<Vec<_>>().join(","), vec!["?"; n].join(",")))?;
+            let mut rows = q.query([])?;
+            while let Some(r) = rows.next()? {
+                let v = (0..n).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>()?;
+                put.execute(rusqlite::params_from_iter(v))?;
+            }
+        }
+        // Hidden charts are a matter of taste.
+        tx.execute("UPDATE charts SET excluded=0", [])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -102,7 +123,7 @@ mod tests {
     #[test]
     fn migrations_keep_existing_data() {
         let conn = Connection::open_in_memory().unwrap();
-        let mut db = Db { conn };
+        let mut db = Db { conn, path: PathBuf::new() };
         db.migrate(1).unwrap();
         db.set("probe", &vec![1, 2, 3]).unwrap();
         db.migrate(MIGRATIONS.len()).unwrap();

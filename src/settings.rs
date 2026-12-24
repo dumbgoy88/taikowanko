@@ -195,6 +195,26 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Keep what describes this computer and its drum; the rest is personal and starts fresh.
+    pub fn for_new_player(&self) -> Settings {
+        let s = self.clone();
+        Settings {
+            zones: s.zones,
+            pause: s.pause,
+            retry: s.retry,
+            audio_offset: s.audio_offset,
+            visual_offset: s.visual_offset,
+            calibrated: s.calibrated,
+            music_volume: s.music_volume,
+            hit_volume: s.hit_volume,
+            tick_volume: s.tick_volume,
+            buffer: s.buffer,
+            ui_scale: s.ui_scale,
+            sources: s.sources,
+            debounce_ms: s.debounce_ms,
+            ..Default::default()
+        }
+    }
     pub fn zone_of(&self, b: Bind) -> Option<Zone> {
         Zone::ALL.into_iter().find(|z| self.zones[z.index()].contains(&b))
     }

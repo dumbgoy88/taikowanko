@@ -7,14 +7,13 @@ use egui::Modifiers;
 use std::time::Duration;
 use taikowanko::audio::{Engine, sdl3_ticks_ns};
 use taikowanko::chart::Kind;
-use taikowanko::db::Db;
 use taikowanko::judge::Zone;
 use taikowanko::pattern::{Hand, Subdiv};
 use taikowanko::plan::{self, Length, Rng};
 use taikowanko::simplify::Colors;
 use taikowanko::ui::{App, Purpose, Tab, play::loop_spec};
 
-pub fn run(a: &[String]) -> Result<()> {
+pub fn run(a: &[String], player: &str) -> Result<()> {
     let [scene, out, rest @ ..] = a else { bail!("shot <scene> <out.png> [WxH] [seconds]") };
     let size = rest.first().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1280, 820));
     let secs: f64 = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.2);
@@ -28,7 +27,7 @@ pub fn run(a: &[String]) -> Result<()> {
     let audio = sdl.audio().ok();
     let mut g = Gfx::new(&video, size)?;
     let engine = Engine::new(audio.as_ref(), 256);
-    let mut app = App::new(&g.ctx, Db::open_default()?, engine);
+    let mut app = App::new(&g.ctx, player, engine)?;
     // Recording scripted runs is only possible into a separate data folder.
     app.simulated = !(std::env::var_os("SHOT_RECORD").is_some() && std::env::var_os("TAIKOWANKO_DATA").is_some());
     app.st.ui_scale = std::env::var("SHOT_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
@@ -76,6 +75,11 @@ pub fn run(a: &[String]) -> Result<()> {
             app.tab = Tab::Technique;
             app.technique.open(&s[7..]);
         }
+        "players" => app.ask_player(true),
+        "manage" => {
+            app.ask_player(false);
+            app.who.as_mut().unwrap().manage = true;
+        }
         "technique" => app.tab = Tab::Technique,
         "progress" => app.tab = Tab::Progress,
         "controller" => {
@@ -104,6 +108,71 @@ pub fn run(a: &[String]) -> Result<()> {
                 }
             }
             println!("tab reached with the drum: {:?}", app.tab);
+        }
+        "handover" => {
+            // Hand the drum to a friend and back, through real input. Use a scratch data folder.
+            let show = |app: &App| format!("{}: {} sessions, level {:.3}, next \"{}\"", app.player_name, app.sessions.len(), app.level.stars, app.advice.title);
+            let before = show(&app);
+            println!("{before}");
+            let feed = |g: &mut Gfx, app: &mut App, e: Vec<egui::Event>| {
+                g.frame(app, e, Modifiers::NONE, None);
+                g.frame(app, vec![], Modifiers::NONE, None);
+            };
+            let key = |key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+            app.ask_player(false);
+            for _ in 0..3 {
+                feed(&mut g, &mut app, vec![]);
+            }
+            // The player's own button has focus; "Add a player" is the next stop.
+            for _ in 0..app.profiles.ids().len() {
+                feed(&mut g, &mut app, key(egui::Key::Tab));
+            }
+            feed(&mut g, &mut app, key(egui::Key::Enter));
+            feed(&mut g, &mut app, vec![]);
+            println!("typing a name: {}", app.typing);
+            // Letters the drum also sends must reach the field.
+            let used = app.press(app.st.zones[0][0], sdl3_ticks_ns());
+            feed(&mut g, &mut app, vec![egui::Event::Text("Sam".into())]);
+            feed(&mut g, &mut app, key(egui::Key::Enter));
+            println!("drum key swallowed: {used}; now {}", show(&app));
+            anyhow::ensure!(app.player_name == "Sam" && app.sessions.is_empty());
+            while app.index.is_some() {
+                step(&mut g, &mut app, None);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!("after the scan: {}, {} charts", show(&app), app.lib.len());
+            anyhow::ensure!(app.sessions.is_empty(), "somebody else's osu! plays were imported");
+            // A short run as Sam, struck through the normal input path.
+            app.start(plan::reading_spec(7, 120.0, 2), Purpose::Free);
+            let mut bot = Bot { next: 0, rng: Rng(7), sd: 20.0, miss: 0.1, pass: 0 };
+            while app.play.as_ref().is_some_and(|p| p.finished().is_none()) {
+                bot.play(&mut app);
+                step(&mut g, &mut app, None);
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            step(&mut g, &mut app, None);
+            app.play = None;
+            println!("after playing: {}", show(&app));
+            // Back again with the drum alone, the way the app opens next time.
+            app.ask_player(true);
+            app.press(app.st.pause[0], sdl3_ticks_ns());
+            println!("escape skips the question at the start: {}", app.who.is_none());
+            for z in [None, Some(Zone::LeftKa), Some(Zone::RightDon)] {
+                // Longer than drum hits are ignored after a run.
+                std::thread::sleep(Duration::from_millis(1600));
+                step(&mut g, &mut app, None);
+                if let Some(z) = z {
+                    app.press(app.st.zones[z.index()][0], sdl3_ticks_ns());
+                }
+                step(&mut g, &mut app, None);
+                step(&mut g, &mut app, None);
+            }
+            while app.index.is_some() {
+                step(&mut g, &mut app, None);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!("{}", show(&app));
+            anyhow::ensure!(show(&app) == before, "results changed hands");
         }
         "plans" => {
             for l in [Length::Quick, Length::Standard, Length::Extended] {

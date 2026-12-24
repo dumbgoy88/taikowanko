@@ -11,6 +11,7 @@ pub mod progress;
 pub mod settings;
 pub mod technique;
 pub mod theme;
+pub mod who;
 pub mod why;
 
 use crate::analyze::Level;
@@ -20,6 +21,7 @@ use crate::db::Db;
 use crate::input::DrumDevice;
 use crate::library::{self, Entry, IndexReport, Progress, Source, SourceKind};
 use crate::plan::{self, Plan};
+use crate::profiles::Profiles;
 use crate::settings::{Bind, Settings};
 use crate::training::{self, Exercise};
 use egui::*;
@@ -90,6 +92,11 @@ pub enum Purpose {
 
 pub struct App {
     pub db: Db,
+    pub profiles: Profiles,
+    /// Who is playing: the id of the open database, and the name to show.
+    pub player: String,
+    pub player_name: String,
+    pub who: Option<who::Who>,
     pub engine: Engine,
     pub st: Settings,
     saved: Settings,
@@ -129,16 +136,28 @@ pub struct App {
     quiet_until: u64,
 }
 
-impl App {
-    pub fn new(ctx: &Context, db: Db, engine: Engine) -> App {
-        theme::install(ctx);
-        let mut st: Settings = db.get("settings").unwrap_or_default();
-        for s in library::discover() {
-            if !st.sources.iter().any(|x| x.path == s.path) {
-                st.sources.push(s);
-            }
+/// Saved settings plus any osu! installation that has appeared since.
+fn settings_of(db: &Db) -> Settings {
+    let mut st: Settings = db.get("settings").unwrap_or_default();
+    for s in library::discover() {
+        if !st.sources.iter().any(|x| x.path == s.path) {
+            st.sources.push(s);
         }
+    }
+    st
+}
+
+impl App {
+    pub fn new(ctx: &Context, player: &str, engine: Engine) -> anyhow::Result<App> {
+        theme::install(ctx);
+        let profiles = Profiles::default();
+        let db = profiles.open(player)?;
+        let st = settings_of(&db);
         let mut app = App {
+            player: player.into(),
+            player_name: profiles.name(player, &db),
+            profiles,
+            who: None,
             engine,
             saved: st.clone(),
             st,
@@ -179,7 +198,46 @@ impl App {
         app.load_tiles(ctx);
         app.refresh();
         app.start_index();
-        app
+        Ok(app)
+    }
+
+    pub fn ask_player(&mut self, at_start: bool) {
+        self.engine.stop();
+        (self.why, self.plan, self.interlude) = (None, None, false);
+        self.who = Some(who::Who::new(self.profiles.list(), at_start));
+    }
+
+    pub fn add_player(&mut self, name: &str) -> anyhow::Result<()> {
+        let id = self.profiles.create(name, &self.db, &self.st)?;
+        self.switch_player(&id)
+    }
+
+    /// Hand the drum to somebody else. If their data cannot be opened, nothing changes.
+    pub fn switch_player(&mut self, id: &str) -> anyhow::Result<()> {
+        if id != self.player {
+            self.save_settings();
+            let db = self.profiles.open(id)?;
+            self.profiles.set_active(id)?;
+            self.st = settings_of(&db);
+            self.saved = self.st.clone();
+            self.player_name = self.profiles.name(id, &db);
+            self.player = id.into();
+            self.db = db;
+            if let Some(j) = self.index.take() {
+                j.progress.cancel.store(true, Ordering::Relaxed);
+            }
+            self.report = None;
+            (self.play, self.why, self.plan, self.interlude, self.purpose) = (None, None, None, false, Purpose::Free);
+            (self.charts, self.patterns, self.technique) = Default::default();
+            (self.controller, self.practice, self.progress) = Default::default();
+            self.refresh();
+            self.start_index();
+        }
+        self.tab = Tab::Home;
+        self.who = None;
+        // The stroke that chose a name must not also press Start.
+        self.quiet_until = self.now + 500_000_000;
+        Ok(())
     }
 
     fn load_sprites(&mut self, ctx: &Context) {
@@ -227,8 +285,9 @@ impl App {
             return;
         }
         let sources = self.st.sources.clone();
+        let path = self.db.path.clone();
         self.index = Some(Job::spawn(move |p| {
-            let mut db = Db::open_default()?;
+            let mut db = Db::open(&path)?;
             let r = library::index(&mut db, &sources, p)?;
             for s in sources.iter().filter(|s| s.enabled && s.kind == SourceKind::Lazer) {
                 *p.message.lock().unwrap() = "Reading your osu! plays".into();
@@ -431,13 +490,13 @@ impl App {
         if self.typing {
             return false;
         }
-        if self.play.is_none() && self.tab == Tab::Controller && !self.interlude {
+        if self.play.is_none() && self.tab == Tab::Controller && !self.interlude && self.who.is_none() {
             if let Some(z) = zone {
                 self.controller.strike(z, ts, &mut self.engine, &self.st);
                 return true;
             }
         }
-        if self.play.is_none() && self.technique.listen(zone, ts, &mut self.engine, &self.st) {
+        if self.play.is_none() && self.who.is_none() && self.technique.listen(zone, ts, &mut self.engine, &self.st) {
             return true;
         }
         // Everywhere else the drum works the menus: rims move, centre chooses.
@@ -455,7 +514,12 @@ impl App {
             return true;
         }
         if self.st.pause.contains(&b) && self.play.is_none() {
-            if self.why.is_some() {
+            if let Some(w) = &self.who {
+                // At the start somebody has to say who they are.
+                if !w.at_start {
+                    self.who = None;
+                }
+            } else if self.why.is_some() {
                 self.why = None;
                 self.engine.stop();
             } else if self.interlude {
@@ -492,6 +556,7 @@ impl App {
             if let Ok(r) = j.rx.try_recv() {
                 self.gen_job = None;
                 match r {
+                    Ok(k) if library::entry(&self.db, &k).is_none() => self.say("The generated chart is ready, with the player who asked for it."),
                     Ok(k) => {
                         self.say("Your generated chart is ready.");
                         self.refresh();
@@ -534,7 +599,9 @@ impl App {
             return;
         }
         self.engine.idle();
-        self.nav(ui);
+        if self.who.is_none() {
+            self.nav(ui);
+        }
         CentralPanel::default().frame(Frame::new().fill(PAPER)).show(ui, |ui| {
             let r = ui.max_rect();
             if let Some(t) = self.tex.get("hemp") {
@@ -543,7 +610,9 @@ impl App {
             let w = r.width().min(1220.0) - 40.0;
             let inner = Rect::from_min_max(pos2(r.center().x - w / 2.0, r.top() + 14.0), pos2(r.center().x + w / 2.0, r.bottom() - 10.0));
             let mut ui = ui.new_child(UiBuilder::new().max_rect(inner));
-            if self.why.is_some() {
+            if self.who.is_some() {
+                who::show(self, &mut ui);
+            } else if self.why.is_some() {
                 why::show(self, &mut ui);
             } else if self.interlude {
                 practice::interlude(self, &mut ui);

@@ -447,7 +447,7 @@ pub fn build_batch(db: &Db, level: &Level, avoid: &HashSet<String>) -> Result<Ve
         bail!("No native taiko charts with audio were found. Scan your library first.");
     }
     let played: HashSet<String> = {
-        let mut q = db.conn.prepare("SELECT DISTINCT c.set_key FROM sessions s JOIN charts c ON c.key=s.chart_key WHERE s.simulated=0")?;
+        let mut q = db.conn.prepare(&format!("SELECT DISTINCT c.set_key FROM (SELECT chart_key FROM sessions WHERE {}) s JOIN charts c ON c.key=s.chart_key", crate::coach::OWN))?;
         q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
     };
     let next = std::sync::atomic::AtomicUsize::new(0);

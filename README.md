@@ -61,6 +61,14 @@ Practice → *Single-note streams* has drills made for it.
 **Keys.** Drum: `D F J K`. Pause: `Esc`. Restart: the key left of `1`. Full screen: `F11`.
 Outside of play the drum works the menus: rims step through buttons, centre presses them.
 
+**Letting a friend play.** Home → *Switch player* → *Add a player*. Everyone has their own level,
+results, exercises and settings, and nothing one person plays counts for another. A new player gets
+the songs, drum bindings and calibration that are already there, and starts from the assessment. With
+more than one player the app asks who is playing each time it starts. Your osu! plays stay yours; a
+new player can claim them in Settings.
+
+![Who's playing?](docs/images/players.png)
+
 ## Your files
 
 - osu! is only ever read. The lazer database is copied into memory and parsed there.

@@ -3,10 +3,11 @@
 ```fish
 cargo test                                   # unit and behaviour tests, synthetic data only
 cargo run --release
-set -x TAIKOWANKO_DATA /tmp/tw; cargo run    # separate profile, leaves your history alone
+set -x TAIKOWANKO_DATA /tmp/tw; cargo run    # separate folder, leaves your history alone
 env TAIKOWANKO_DEBUG=1 taikowanko            # driver, scale and frame timing on exit
 taikowanko scan                              # index the library, print a summary
 taikowanko coach                             # feedback as text
+taikowanko --player Sam coach                # the same for somebody else
 ```
 
 ## Looking at screens without a window
@@ -18,7 +19,9 @@ env TAIKOWANKO_DATA=/tmp/tw taikowanko shot play out.png 1280x820 22   # after 2
 
 Scenes: `home practice charts why patterns pattern:DDK pattern:DDD:t technique "lesson:Let it bounce"
 progress controller settings interlude assessment play clean notation don runs loop pause results
-assessment-results reading simplify nav plans`. `SHOT_SCALE=2` checks high DPI. A scripted player
+assessment-results reading simplify nav plans players manage handover`.
+`handover` adds a friend, plays as them, switches back and fails if any result changed hands; it writes,
+so give it a scratch folder and `SHOT_RECORD=1`. `SHOT_SCALE=2` checks high DPI. A scripted player
 strikes the notes through the normal input path. Its runs are marked as simulated.
 
 ## Checks against real data

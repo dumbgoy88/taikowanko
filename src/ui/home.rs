@@ -15,6 +15,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.add_space(8.0);
                 ui.vertical_centered(|ui| app.wanko(ui, mood, 2.4));
                 ui.add_space(6.0);
+                panel(ui, "Playing now", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(Label::new(strong(app.player_name.as_str())).truncate());
+                    });
+                    if button(ui, "Switch player", Btn::Plain).clicked() {
+                        app.ask_player(false);
+                    }
+                });
+                ui.add_space(8.0);
                 panel(ui, "Your drum", |ui| {
                     match &app.drum {
                         Some(d) => {

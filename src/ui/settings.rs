@@ -19,8 +19,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
             ui.add_space(6.0);
             ui.vertical(|ui| {
+                let (mut ask, mut rescan) = (false, false);
                 let s = &mut app.st;
                 panel(ui, "You", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(strong(app.player_name.as_str()));
+                        ask = button(ui, "Switch player", Btn::Plain).clicked();
+                    });
+                    let mut mine = app.db.get(crate::coach::OSU_PLAYS).unwrap_or(true);
+                    if ui.checkbox(&mut mine, "The osu! plays on this computer are mine").changed() {
+                        rescan = app.db.set(crate::coach::OSU_PLAYS, &mine).is_ok();
+                    }
+                    ui.label(small("When on, they count towards your level."));
                     ui.label(strong("Stronger hand"));
                     choice(ui, &mut s.dominant, &[(Hand::R, "Right"), (Hand::L, "Left")]);
                     ui.label(strong("Suggested sticking"));
@@ -64,6 +74,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         choice(ui, &mut s.ui_scale, &[(0.9, "small"), (1.0, "normal"), (1.15, "large"), (1.3, "larger")]);
                     });
                 });
+                if ask {
+                    app.ask_player(false);
+                }
+                if rescan {
+                    app.refresh();
+                    app.start_index();
+                }
                 ui.add_space(8.0);
                 panel(ui, "About", |ui| {
                     ui.label(format!("Taikowanko {}", env!("CARGO_PKG_VERSION")));

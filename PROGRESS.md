@@ -16,7 +16,8 @@ State on 23 December 2026: first usable release. All five phases are in place.
 | Practice set | six charts from the installed library, each inside its target range |
 | Generator | two 90 s charts from a local FLAC through the installed Mapperatorinator, plus a cancelled run |
 | Whole flow | assessment, song, loop and results played by a scripted player through the real input path |
-| Tests | 57 automated tests on synthetic data |
+| Players | real screens driven by a script on a copy of real data: add a friend, play, switch back with the drum; the first player's level, sessions and advice were unchanged |
+| Tests | 60 automated tests on synthetic data |
 | Independent review | Codex reviewed timing, judging, statistics and file handling; all 20 findings were confirmed and fixed |
 
 ## Not verified
