@@ -1,0 +1,7 @@
+/target
+/data
+*.osz
+*.osr
+*.realm
+*.db
+/screenshots/private
