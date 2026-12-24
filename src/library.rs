@@ -53,7 +53,7 @@ impl Ref {
             Ref::Zip(p, name) => {
                 let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("bin");
                 let dir = data_dir().join("cache");
-                let out = dir.join(format!("{}.{ext}", hex(&Md5::digest(format!("{}\0{name}", p.display())))));
+                let out = dir.join(format!("{}.{ext}", hex(&Md5::digest(format!("{}\0{name}\0{}", p.display(), stamp(p))))));
                 if !out.is_file() {
                     std::fs::create_dir_all(&dir)?;
                     let tmp = out.with_extension("part");

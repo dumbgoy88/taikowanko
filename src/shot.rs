@@ -138,7 +138,7 @@ pub fn run(a: &[String]) -> Result<()> {
                 s
             });
         }
-        "loop" => app.start_entry(&first, |s| {
+        "loop" | "loop-pause" => app.start_entry(&first, |s| {
             let h = taikowanko::analyze::hard_spots(&s.chart, &Default::default(), 1);
             let (a, b) = h.first().map(|h| (h.start, h.end)).unwrap_or((0.0, 8000.0));
             loop_spec(s, a, b, 0.75)
@@ -174,7 +174,7 @@ pub fn run(a: &[String]) -> Result<()> {
         step(&mut g, &mut app, None);
         std::thread::sleep(Duration::from_millis(3));
     }
-    if scene == "pause" {
+    if scene == "pause" || scene == "loop-pause" {
         let k = app.st.pause[0];
         app.press(k, sdl3_ticks_ns());
     }

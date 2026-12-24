@@ -189,8 +189,9 @@ impl Realm {
     }
 
     fn collect_clusters(&self, at: usize, offset: i64, out: &mut Vec<(i64, usize)>, depth: usize) -> Result<()> {
-        ensure!(depth < 12, "cluster tree too deep");
+        ensure!(depth < 12 && out.len() < 100_000, "cluster tree is implausibly large");
         let n = self.node(at)?;
+        ensure!(n.size <= 1024, "cluster node is implausibly wide");
         if !n.inner() {
             out.push((offset, at));
             return Ok(());
@@ -211,10 +212,10 @@ impl Realm {
 
     /// Leaf values of a `BPlusTree<ObjKey>` (used for lists of links/embedded objects).
     fn key_list(&self, at: usize, out: &mut Vec<i64>, depth: usize) -> Result<()> {
-        ensure!(depth < 12, "list tree too deep");
+        ensure!(depth < 12 && out.len() < 1_000_000, "list is implausibly long");
         let n = self.node(at)?;
         if n.inner() {
-            for i in 1..n.size - 1 {
+            for i in 1..n.size.saturating_sub(1) {
                 self.key_list(self.child(&n, i)?, out, depth + 1)?;
             }
         } else {
@@ -240,12 +241,16 @@ impl<'a> Table<'a> {
         for &(offset, at) in &self.leaves {
             let n = self.realm.node(at)?;
             let k = n.get(0)?;
+            // A cluster holds at most 256 rows. Anything else is damage, not data.
+            ensure!(rows.len() < 5_000_000, "table is implausibly large");
             if k & 1 == 1 {
+                ensure!((0..=1024).contains(&(k >> 1)), "impossible row count {}", k >> 1);
                 for i in 0..(k >> 1) as usize {
                     rows.push(Row { key: offset + i as i64, leaf: at, index: i });
                 }
             } else if k != 0 {
                 let keys = self.realm.node(k as usize)?;
+                ensure!(keys.size <= 1024, "impossible row count {}", keys.size);
                 for i in 0..keys.size {
                     rows.push(Row { key: offset + self.realm.unsigned(k as usize, i)?, leaf: at, index: i });
                 }

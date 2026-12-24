@@ -43,6 +43,7 @@ Every statement needs a minimum sample and a clear difference, and shows its num
 
 | Statement | Needs |
 |---|---|
+| Regular delay (very late or early strokes) | 8 of them, more than a fifth of all notes; suggests calibrating |
 | Kind of mistake (never struck / wrong zone) | 8 mistakes, over 60% / 50% of one kind |
 | Early or late on average | 40 hits, more than 9 ms, statistically clear |
 | Rushing or dragging within a group | 10 groups, more than 10 ms relative to the first note |
@@ -57,7 +58,12 @@ Drum side is not treated as hand. Only the two assessment parts that prescribe a
 then only to say which side the groups began on.
 
 **Working level**: recent full plays at normal speed, weighted towards the latest. 90% on a chart
-means its rating is your level; every 10% above or below counts for about 0.3★.
+means its rating is your level; every 10% above or below counts for about 0.3★. A clean run on
+something easier never lowers it, and a rough run on something much harder never raises it. Converted
+osu!standard maps are rated as taiko, so the number can be far below the one osu! shows for them.
+
+**Passing an exercise** takes the whole chart, at full speed, with its own colours. Loops, slower
+speeds and single-note versions are practice and do not count as passes.
 
 ## Sessions
 

@@ -422,6 +422,21 @@ fn sessions_are_stored_and_simulated_ones_kept_apart() {
 }
 
 #[test]
+fn easy_wins_and_hard_losses_do_not_move_the_level_the_wrong_way() {
+    let play = |stars: f64, accuracy: f64| coach::Session {
+        id: 0, started: 0, chart_key: "k".into(), title: "t".into(), activity: "Song".into(), speed: 1.0, config: Default::default(),
+        summary: coach::Summary { notes: 200, accuracy, ..Default::default() }, stars,
+    };
+    let level = |v: &[coach::Session]| coach::level_history(v).last().unwrap().1;
+    let base = vec![play(2.0, 0.9), play(2.0, 0.9), play(2.0, 0.9)];
+    let l = level(&base);
+    let with = |s| level(&[vec![s], base.clone()].concat());
+    assert_eq!(with(play(1.1, 0.97)), l, "passing an easy exercise is not a step back");
+    assert_eq!(with(play(4.0, 0.4)), l, "failing a hard chart is not progress");
+    assert!(with(play(2.3, 0.92)) > l && with(play(1.6, 0.7)) < l);
+}
+
+#[test]
 fn assessment_results_place_the_practice_set() {
     use taikowanko::training::placement;
     let (c, _) = assessment(92.0, Hand::R);
@@ -527,4 +542,120 @@ fn unreadable_realm_and_replay_files_are_refused() {
     fake[0] = 40;
     assert!(taikowanko::realm::Realm::from_bytes(fake).and_then(|r| taikowanko::realm::read_lazer(&r)).is_err());
     assert!(taikowanko::osr::parse(&[1, 2, 3]).is_err());
+}
+
+// ---- regressions found in review -------------------------------------------------------------
+
+#[test]
+fn roll_mashing_does_not_eat_the_next_note() {
+    let mut j = Judge::new(line(&[(200.0, Kind::Don), (1060.0, Kind::Ka)]), W, Matching::Nearest);
+    j.spans = vec![(250.0, 1000.0)];
+    // Still allowed: the note before the roll, struck a little late.
+    assert!(matches!(j.press(Press { time: 260.0, zone: Zone::LeftDon }), Outcome::Note(0, _)));
+    assert_eq!(j.press(Press { time: 990.0, zone: Zone::LeftDon }), Outcome::Roll);
+    assert!(matches!(j.press(Press { time: 1062.0, zone: Zone::RightKa }), Outcome::Note(1, r) if r.verdict == Verdict::Great));
+    assert!(j.strays.is_empty());
+}
+
+#[test]
+fn a_later_strike_settles_the_notes_before_it() {
+    let w = Windows { great: 47.0, ok: 112.0, miss: 127.0 };
+    let mut j = Judge::new(line(&[(0.0, Kind::Don), (50.0, Kind::Don), (100.0, Kind::Don)]), w, Matching::Nearest);
+    for t in [50.0, 100.0] {
+        j.press(Press { time: t, zone: Zone::LeftDon });
+    }
+    j.finish();
+    let v: Vec<Verdict> = j.results.iter().map(|r| r.unwrap().verdict).collect();
+    assert_eq!(v, [Verdict::Missed, Verdict::Great, Verdict::Great]);
+    assert_eq!(j.take_missed(), [0]);
+}
+
+#[test]
+fn hardware_limits_are_in_real_time_when_slowed_down() {
+    let mut n = line(&[(1000.0, Kind::Don)]);
+    n[0].big = true;
+    let mut j = Judge::new(n, W, Matching::Nearest);
+    j.speed = 0.5;
+    j.press(Press { time: 1000.0, zone: Zone::LeftDon });
+    // 25 chart ms at half speed are 50 real ms: two strokes, not one large hit.
+    assert_eq!(j.press(Press { time: 1025.0, zone: Zone::RightDon }), Outcome::Stray);
+    let c = drill_chart("x", 120.0, j.notes().to_vec());
+    assert_eq!(coach::summarize(&coach::hits(&c, &j, 0.5), &j).suspect_double, 0);
+}
+
+#[test]
+fn uncorrected_sound_delay_is_not_called_not_swinging() {
+    let c = drill_chart("late", 90.0, bars_to_notes(&["DDKK"; 12], 90.0, 0.0));
+    let mut j = Judge::new(c.notes.clone(), Windows::from_od(5.0), Matching::Nearest);
+    for n in &c.notes {
+        j.press(Press { time: n.time + 120.0, zone: if n.kind == Kind::Don { Zone::LeftDon } else { Zone::LeftKa } });
+    }
+    j.finish();
+    let t = coach::insights(&coach::hits(&c, &j, 1.0));
+    assert!(t[0].text.contains("calibration") && t.iter().all(|i| !i.text.contains("never swung")), "{t:#?}");
+}
+
+#[test]
+fn rounds_of_a_loop_are_not_mistaken_for_drift() {
+    let c = drill_chart("ddd", 100.0, bars_to_notes(&["DDD-----DDD-----"; 6], 100.0, 0.0));
+    let round = |d: f64| perform(&c, |i, _, _, _| Some((d + wobble(i), true))).0;
+    let all = [round(-25.0), round(25.0)].concat();
+    assert!(coach::insights(&all).iter().all(|i| !i.text.contains("rush") && !i.text.contains("drag")));
+}
+
+#[test]
+fn only_whole_plays_as_written_can_pass_an_exercise() {
+    let s = |speed, looped, colors: &str| coach::Session {
+        id: 0, started: 0, chart_key: "k".into(), title: String::new(), activity: "Exercise".into(), speed,
+        config: coach::Config { looped, colors: colors.into(), ..Default::default() }, summary: Default::default(), stars: 1.5,
+    };
+    assert!(s(1.0, false, "").counts());
+    assert!(!s(0.6, false, "").counts() && !s(1.0, true, "").counts() && !s(1.0, false, "Don only").counts());
+}
+
+#[test]
+fn a_failed_rebuild_keeps_the_current_set() {
+    use taikowanko::training::{Info, build_batch, list, store};
+    let t = Tmp::new("rebuild");
+    // Safety: tests that read this variable run in this process only and use the same folder.
+    unsafe { std::env::set_var("TAIKOWANKO_DATA", t.0.join("data")) };
+    write_set(&t.0.join("songs"), "tiny", &pattern_drill("DDD", Subdiv::Sixteenth, 100.0, 90));
+    let mut db = Db::memory().unwrap();
+    library::index(&mut db, &[Source { kind: SourceKind::Folder, path: t.0.join("songs"), enabled: true }], &Progress::default()).unwrap();
+    let src = library::entries(&db, "").unwrap().pop().unwrap();
+    let key = store(&db, 1, &busy(), &src, &Info::default(), "tw01-test").unwrap();
+    // A source far above every slot leaves nothing to choose from.
+    db.conn.execute("UPDATE charts SET stars=9.0 WHERE kind='native'", []).unwrap();
+    assert!(build_batch(&db, &Level::default(), &Default::default()).is_err());
+    assert_eq!(list(&db).unwrap().len(), 1);
+    assert!(library::entry(&db, &key).unwrap().load().is_ok());
+}
+
+#[test]
+fn damaged_timing_cannot_exhaust_memory() {
+    let c = Chart::parse(osu("60000000,480,4,1,0,70,1,0", "256,192,500,1,0\n256,192,900,1,0").as_bytes()).unwrap();
+    assert!(c.measures(1000.0).len() < 3000);
+    assert!(Chart::parse(osu("1e300,480,4", "256,192,500,1,0").as_bytes()).is_err());
+}
+
+#[test]
+fn the_last_note_belongs_to_the_last_section() {
+    let c = busy();
+    let n = c.section(c.last_time() - 1000.0, c.end()).notes;
+    assert_eq!(n.last(), c.notes.last());
+}
+
+#[test]
+fn a_different_export_never_replaces_an_earlier_one() {
+    let t = Tmp::new("twice");
+    write_set(&t.0.join("in"), "s", &busy());
+    let mut db = Db::memory().unwrap();
+    library::index(&mut db, &[Source { kind: SourceKind::Folder, path: t.0.join("in"), enabled: true }], &Progress::default()).unwrap();
+    let e = library::entries(&db, "").unwrap().pop().unwrap();
+    let out = t.0.join("out");
+    let a = taikowanko::export::osz(&e, &out).unwrap();
+    assert_eq!(taikowanko::export::osz(&e, &out).unwrap(), a, "same content, same file");
+    write_set(&t.0.join("in"), "s", &mixed_bursts());
+    let b = taikowanko::export::osz(&e, &out).unwrap();
+    assert!(a != b && a.exists() && b.exists());
 }

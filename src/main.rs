@@ -287,6 +287,11 @@ fn gui() -> Result<()> {
             now + (delay.as_nanos().min(1_000_000_000) as u64).max((1e9 / refresh) as u64)
         };
     }
+    if let Some(j) = &app.gen_job {
+        // Do not leave a GPU job running behind a closed window.
+        j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = j.rx.recv_timeout(Duration::from_secs(3));
+    }
     if debug {
         eprintln!("menu frames per second {:.1}", menu_frames as f64 / ((sdl3_ticks_ns() - started) as f64 / 1e9));
     }

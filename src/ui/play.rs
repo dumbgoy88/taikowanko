@@ -70,7 +70,8 @@ impl PlaySpec {
     }
 }
 
-type Cache = Arc<Mutex<Option<(Ref, Pcm)>>>;
+/// The last decoded song, by the file it came from.
+pub type Cache = Arc<Mutex<Option<(std::path::PathBuf, Pcm)>>>;
 
 struct Loaded {
     pcm: Option<Pcm>,
@@ -141,12 +142,13 @@ pub struct Play {
 fn load(spec: &PlaySpec, speed: f64, keep_pitch: bool, range: (f64, f64), cache: Cache) -> Result<Loaded, String> {
     let Some(r) = &spec.audio else { return Ok(Loaded { pcm: None, origin: 0.0 }) };
     let shift = CHART_LEAD_MS + spec.offset_ms;
-    let have = cache.lock().unwrap().as_ref().filter(|c| c.0 == *r).map(|c| c.1.clone());
+    let path = r.local_path().map_err(|e| format!("{e:#}"))?;
+    let have = cache.lock().unwrap().as_ref().filter(|c| c.0 == path).map(|c| c.1.clone());
     let full = match have {
         Some(p) => p,
         None => {
-            let p = r.local_path().and_then(|p| decode(&p)).map_err(|e| format!("{e:#}"))?;
-            *cache.lock().unwrap() = Some((r.clone(), p.clone()));
+            let p = decode(&path).map_err(|e| format!("{e:#}"))?;
+            *cache.lock().unwrap() = Some((path, p.clone()));
             p
         }
     };
@@ -262,6 +264,8 @@ impl Play {
         self.judge.windows.great *= self.speed;
         self.judge.windows.ok *= self.speed;
         self.judge.windows.miss *= self.speed;
+        self.judge.speed = self.speed;
+        self.judge.spans = self.chart.spans.iter().map(|s| (s.start, s.end)).collect();
         self.judge.any_zone = any;
         (self.demo_next, self.streak_miss, self.last) = (0, 0, None);
         self.recent.clear();
@@ -292,6 +296,12 @@ impl Play {
         }
         let cues: Vec<_> = cues.into_iter().map(|c| (c.0 - self.origin, c.1, c.2)).collect();
         engine.set_volume(st.music_volume);
+        engine.wake();
+        if !engine.is_awake() {
+            // Song position comes from the sound card, so without one nothing would ever move.
+            self.phase = Phase::Failed(format!("No sound device is available{}. Check your audio output and try again.", engine.error.as_ref().map(|e| format!(" ({e})")).unwrap_or_default()));
+            return;
+        }
         engine.play(self.pcm.clone(), self.speed, from - self.origin, &cues, 1.0);
         self.phase = Phase::Running;
     }
@@ -352,6 +362,7 @@ impl Play {
         self.flash[zone.index()] = Some(ts);
         let t = self.heard(engine, st, ts);
         let out = self.judge.press(Press { time: t, zone });
+        self.note_misses(ts);
         let mut big = false;
         match out {
             Outcome::Note(i, r) => {
@@ -366,19 +377,25 @@ impl Play {
                 if r.verdict.good() {
                     self.streak_miss = 0;
                     self.bursts.push((ts, i));
-                } else {
+                } else if !(r.verdict == Verdict::BadTiming && r.delta.is_some_and(|d| d > 0.0)) {
+                    // Very late strikes were already counted when their note expired.
                     self.streak_miss += 1;
                 }
             }
-            Outcome::StrongBonus(_) => {}
-            Outcome::Stray => {
-                if self.chart.spans.iter().any(|s| t > s.start - 80.0 && t < s.end + 80.0) {
-                    self.judge.strays.pop();
-                    self.roll_hits += 1;
-                }
-            }
+            Outcome::Roll => self.roll_hits += 1,
+            Outcome::StrongBonus(_) | Outcome::Stray => {}
         }
         engine.hit(sound(zone.kind(), big), st.hit_volume);
+    }
+
+    /// Misses count towards the streak whether a frame or a strike revealed them.
+    fn note_misses(&mut self, now: u64) {
+        for i in self.judge.take_missed() {
+            if let Some(r) = self.judge.results[i] {
+                self.last = Some((now, i, r));
+            }
+            self.streak_miss += 1;
+        }
     }
 
     pub fn update(&mut self, engine: &mut Engine, st: &Settings, now: u64) {
@@ -413,10 +430,8 @@ impl Play {
                 self.demo_next += 1;
             }
         } else {
-            for i in self.judge.advance(t) {
-                self.last = Some((now, i, self.judge.results[i].unwrap()));
-                self.streak_miss += 1;
-            }
+            self.judge.advance(t);
+            self.note_misses(now);
             if st.fail_after > 0 && self.streak_miss >= st.fail_after {
                 engine.stop();
                 self.finish(st, false);
@@ -429,7 +444,7 @@ impl Play {
     }
 
     fn finish_pass(&mut self, engine: &mut Engine, st: &Settings) {
-        self.collect();
+        self.collect(true);
         self.pass += 1;
         let acc = self.passes.last().map(|p| p.1).unwrap_or(1.0);
         let mut again = self.spec.repeats == 0 || self.pass < self.spec.repeats;
@@ -442,9 +457,10 @@ impl Play {
             let at_target = self.speed >= target - 0.001;
             if acc >= 0.9 {
                 self.slow_streak = 0;
-                if at_target && self.spec.repeats != 1 {
-                    // Clean at full speed: that is what the loop was for.
-                    again = false;
+                if at_target {
+                    // Clean at full speed is what an open-ended loop is for. A fixed number of
+                    // rounds is played to the end.
+                    again = self.spec.repeats != 0;
                 } else if !at_target {
                     self.speed = ((self.speed + step) * 100.0).round() / 100.0;
                     self.speed = self.speed.min(target);
@@ -458,7 +474,7 @@ impl Play {
                     return self.next_pass(engine, st);
                 }
             }
-            if self.pass >= 40 {
+            if self.pass >= 40 && self.spec.repeats == 0 {
                 again = false;
             }
         }
@@ -470,8 +486,9 @@ impl Play {
         self.request_audio(st);
     }
 
-    /// Move the current pass's results into the session totals.
-    fn collect(&mut self) {
+    /// Move the current pass's results into the session totals. A pass that was cut short still
+    /// contributes its hits, but is not shown as a round.
+    fn collect(&mut self, whole: bool) {
         if self.spec.demo {
             return;
         }
@@ -480,7 +497,9 @@ impl Play {
             return;
         }
         let s = coach::summarize(&h, &self.judge);
-        self.passes.push((self.speed, s.accuracy));
+        if whole {
+            self.passes.push((self.speed, s.accuracy));
+        }
         self.strays += s.strays;
         self.doubles += s.suspect_double;
         self.best_combo = self.best_combo.max(s.max_combo);
@@ -489,7 +508,7 @@ impl Play {
     }
 
     pub fn finish(&mut self, _st: &Settings, complete: bool) {
-        self.collect();
+        self.collect(false);
         let mut sum = coach::summarize(&self.all_hits, &self.judge);
         (sum.strays, sum.suspect_double, sum.max_combo) = (self.strays, self.doubles, self.best_combo);
         let r = Report {
@@ -526,7 +545,11 @@ impl Play {
 
     pub fn ui(&mut self, ui: &mut Ui, st: &mut Settings, engine: &mut Engine, now: u64, sprite: &dyn Fn(&str) -> Option<TextureHandle>, next: Option<&str>) {
         let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, PAPER);
+        let live = !matches!(self.phase, Phase::Done(_) | Phase::Failed(_));
+        let dark = if live { st.background } else { 0.0 };
+        ui.painter().rect_filled(full, 0.0, PAPER.lerp_to_gamma(Color32::from_rgb(0x14, 0x15, 0x2A), dark));
+        // Text on the surround follows its brightness.
+        let (ink, faint) = if dark > 0.4 { (PAPER, SHADE) } else { (INK, MUTED) };
         match &self.phase {
             Phase::Done(_) => return self.results_ui(ui, st, sprite, next),
             Phase::Failed(e) => {
@@ -597,8 +620,8 @@ impl Play {
         // Exercise part title
         if let Some(part) = self.spec.parts.iter().find(|s| t < s.end) {
             let y = full.top() + 58.0 + (top - full.top() - 58.0) * 0.36;
-            p.text(pos2(full.center().x, y - 14.0), Align2::CENTER_CENTER, &part.label, px(26.0), INK);
-            p.text(pos2(full.center().x, y + 16.0), Align2::CENTER_CENTER, &part.tip, body(16.0), MUTED);
+            p.text(pos2(full.center().x, y - 14.0), Align2::CENTER_CENTER, &part.label, px(26.0), ink);
+            p.text(pos2(full.center().x, y + 16.0), Align2::CENTER_CENTER, &part.tip, body(16.0), faint);
         } else if ov.preview {
             self.preview(&p, Rect::from_min_max(pos2(full.left(), head.bottom()), pos2(full.right(), lane.top() - 24.0)), t);
         }
@@ -650,8 +673,8 @@ impl Play {
         }
         if !st.clean && !self.spec.demo && full.bottom() - below > 62.0 {
             let good = self.judge.accuracy();
-            p.text(pos2(full.left() + 22.0, full.bottom() - 52.0), Align2::LEFT_BOTTOM, format!("{:.1}%", good * 100.0), bold(24.0), INK);
-            p.text(pos2(full.left() + 22.0, full.bottom() - 30.0), Align2::LEFT_BOTTOM, format!("{} in a row", self.judge.combo()), body(14.0), MUTED);
+            p.text(pos2(full.left() + 22.0, full.bottom() - 52.0), Align2::LEFT_BOTTOM, format!("{:.1}%", good * 100.0), bold(24.0), ink);
+            p.text(pos2(full.left() + 22.0, full.bottom() - 30.0), Align2::LEFT_BOTTOM, format!("{} in a row", self.judge.combo()), body(14.0), faint);
         }
         if self.loading() {
             let r = Rect::from_center_size(lane.center(), vec2(360.0, 44.0));
@@ -717,6 +740,9 @@ impl Play {
                     self.speed = sp;
                     self.restart(engine, st);
                 }
+                if let Some((a, b)) = self.spec.section {
+                    self.loop_ui(ui, st, engine, a, b);
+                }
                 ui.label(strong("Notes"));
                 let mut c = self.spec.colors;
                 let opts: Vec<(Colors, &str)> = Colors::ALL.iter().map(|c| (*c, c.label())).collect();
@@ -733,6 +759,45 @@ impl Play {
                 overlay_settings(ui, st);
             });
         });
+    }
+
+    /// Loop edges move by whole bars; everything restarts with the new shape.
+    fn loop_ui(&mut self, ui: &mut Ui, st: &Settings, engine: &mut Engine, a: f64, b: f64) {
+        let mut spec = self.spec.clone();
+        ui.label(strong(format!("Loop  {}–{}", crate::analyze::clock(a), crate::analyze::clock(b))));
+        let c = &self.spec.chart;
+        let (first, last) = (c.measure_at(c.first_time()).0, c.last_time());
+        let (before, after) = (c.measure_at(a - 5.0).0, c.measure_at(b + 5.0).1);
+        let (inner_a, inner_b) = (c.measure_at(a + 5.0).1, c.measure_at(b - 5.0).0);
+        ui.horizontal_wrapped(|ui| {
+            for (label, on, x, y) in [
+                ("start earlier", before >= first - 1.0, before, b),
+                ("start later", inner_a < b - 1.0, inner_a, b),
+                ("end earlier", inner_b > a + 1.0, a, inner_b),
+                ("end later", b < last, a, after),
+            ] {
+                if ui.add_enabled(on, Button::new(label)).clicked() {
+                    spec.section = Some((x, y));
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Rounds");
+            choice(ui, &mut spec.repeats, &[(4, "4"), (8, "8"), (16, "16"), (0, "until clean")]);
+            ui.label("Lead-in");
+            choice(ui, &mut spec.lead_bars, &[(1, "1 bar"), (2, "2 bars"), (4, "4 bars")]);
+        });
+        let mut ramp = spec.ramp.is_some();
+        if ui.checkbox(&mut ramp, "Speed up after clean rounds").changed() {
+            spec.ramp = ramp.then_some((1.0, 0.05));
+        }
+        if spec.section != self.spec.section || spec.repeats != self.spec.repeats || spec.lead_bars != self.spec.lead_bars || spec.ramp != self.spec.ramp {
+            spec.speed = self.speed;
+            engine.stop();
+            let sim = self.simulated;
+            *self = Play::new(spec, st, self.cache.clone());
+            self.simulated = sim;
+        }
     }
 
     fn results_ui(&mut self, ui: &mut Ui, st: &Settings, sprite: &dyn Fn(&str) -> Option<TextureHandle>, next: Option<&str>) {
@@ -888,7 +953,7 @@ pub fn trouble_spot(c: &Chart, h: &[Hit]) -> Option<(f64, f64)> {
     let span = if tempo_fold(c.main_bpm()) < 0.9 { 4 } else { 2 };
     let mut best: Option<(usize, f64, f64)> = None;
     for i in 0..m.len() {
-        let (a, b) = (m[i], (*m.get(i + span)?).min(c.last_time() + 1.0).max(m[i]));
+        let (a, b) = (m[i], (*m.get(i + span)?).min(c.end()).max(m[i]));
         let bad = h.iter().filter(|x| x.time >= a - 1.0 && x.time < b - 1.0 && !x.verdict.good()).count();
         if bad >= 3 && best.is_none_or(|x| bad > x.0) {
             best = Some((bad, a, m[i + span]));
@@ -1280,6 +1345,9 @@ pub fn lane_settings(ui: &mut Ui, st: &mut Settings) {
     });
     row(ui, "Note size", &mut |ui| {
         ui.add(Slider::new(&mut st.note_size, 0.3..=0.72).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+    });
+    row(ui, "Surround", &mut |ui| {
+        ui.add(Slider::new(&mut st.background, 0.0..=1.0).custom_formatter(|v, _| if v < 0.02 { "light".into() } else { format!("{:.0}% darker", v * 100.0) }));
     });
     row(ui, "Lane brightness", &mut |ui| {
         ui.add(Slider::new(&mut st.lane_light, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));

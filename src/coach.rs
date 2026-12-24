@@ -70,6 +70,9 @@ pub struct Config {
     pub colors: String,
     pub scroll: f64,
     pub looped: bool,
+    /// (speed, accuracy) of each completed round.
+    #[serde(default)]
+    pub passes: Vec<(f64, f64)>,
 }
 
 pub fn hits(chart: &Chart, judge: &Judge, speed: f64) -> Vec<Hit> {
@@ -118,11 +121,9 @@ pub fn summarize(h: &[Hit], judge: &Judge) -> Summary {
     let c = |v| h.iter().filter(|x| x.verdict == v).count();
     let d: Vec<f64> = h.iter().filter(|x| x.verdict.good()).filter_map(|x| x.delta).collect();
     let (mean, sd) = mean_sd(&d);
-    let suspect = judge
-        .strays
-        .iter()
-        .filter(|s| judge.presses.iter().any(|p| p.time < s.time && s.time - p.time < 35.0))
-        .count();
+    // Real milliseconds, and only next to a strike that counted: strays near strays prove nothing.
+    let counted: Vec<f64> = judge.notes().iter().zip(&judge.results).filter_map(|(n, r)| Some(n.time + r.as_ref()?.delta?)).collect();
+    let suspect = judge.strays.iter().filter(|s| counted.iter().any(|t| *t < s.time && (s.time - t) / judge.speed < 35.0)).count();
     Summary {
         notes: h.len(),
         great: c(Verdict::Great),
@@ -217,6 +218,18 @@ pub fn insights(h: &[Hit]) -> Vec<Insight> {
 
     // What kind of mistake dominates?
     if bad.len() >= 8 {
+        let late: Vec<f64> = bad.iter().filter(|x| x.verdict == Verdict::BadTiming).filter_map(|x| x.delta).collect();
+        if late.len() >= 8 && late.len() * 5 > h.len() {
+            let m = late.iter().sum::<f64>() / late.len() as f64;
+            let side = if m > 0.0 { "after" } else { "before" };
+            add(
+                Tone::Info,
+                4.0,
+                format!("Many strokes landed well {side} the note, by about {:.0} ms. When it is this regular, the usual cause is sound delay. Run the calibration on the Controller page before trusting anything else here.", m.abs()),
+                format!("{} of {} notes", late.len(), h.len()),
+                None,
+            );
+        }
         let missed = bad.iter().filter(|x| x.verdict == Verdict::Missed).count();
         let wrong = bad.iter().filter(|x| x.verdict == Verdict::WrongColor).count();
         let share = |k: usize| k as f64 / bad.len() as f64;
@@ -250,15 +263,14 @@ pub fn insights(h: &[Hit]) -> Vec<Insight> {
 
     // Drift inside three-note groups: compare each note with the first of its own group.
     for (name, burst) in [("three-note bursts", true), ("three-note groups at 8th-note speed", false)] {
-        let sel: Vec<&Hit> = h.iter().filter(|x| x.group.len() == 3 && x.subdiv.is_burst() == burst && x.verdict.good()).collect();
+        // Hits are stored in playing order, so a group is three neighbours. Matching by chart time
+        // instead would mix up the rounds of a loop.
+        let sel: Vec<&[Hit]> = h
+            .windows(3)
+            .filter(|w| w[0].group.len() == 3 && w[0].subdiv.is_burst() == burst && (0..3).all(|k| w[k].pos == k && w[k].group == w[0].group && w[k].verdict.good()))
+            .collect();
         for p in [1usize, 2] {
-            let mut diffs = Vec::new();
-            for w in sel.iter().filter(|x| x.pos == p) {
-                let first = sel.iter().find(|x| x.pos == 0 && (x.time - w.time).abs() < 700.0 && x.time < w.time);
-                if let (Some(a), Some(b)) = (first.and_then(|f| f.delta), w.delta) {
-                    diffs.push(b - a);
-                }
-            }
+            let diffs: Vec<f64> = sel.iter().filter_map(|w| Some(w[p].delta? - w[0].delta?)).collect();
             let (m, sd) = mean_sd(&diffs);
             let t = m / (sd / (diffs.len() as f64).sqrt()).max(0.1);
             if diffs.len() >= 10 && m.abs() > 10.0 && t.abs() > 2.6 {
@@ -435,6 +447,13 @@ pub struct Session {
     pub stars: f64,
 }
 
+impl Session {
+    /// A play that can pass an exercise: the whole chart, as written, at full speed.
+    pub fn counts(&self) -> bool {
+        self.speed > 0.95 && !self.config.looped && self.config.colors.is_empty()
+    }
+}
+
 pub fn sessions(db: &Db, limit: usize) -> Result<Vec<Session>> {
     let mut q = db.conn.prepare(
         "SELECT id,started,chart_key,title,activity,speed,config,summary,stars FROM sessions WHERE simulated=0 ORDER BY started DESC, id DESC LIMIT ?1",
@@ -486,8 +505,13 @@ pub fn import_replays(db: &mut Db, lazer_root: &std::path::Path) -> Result<usize
             let rep = crate::osr::parse(&read(&s.replay_hash)?)?;
             // Speed-changing mods would need rescaled times; skip rather than misreport.
             anyhow::ensure!(s.mods.is_empty() || s.mods == "[]", "played with mods");
-            let chart = Chart::parse(&read(&s.osu_hash)?)?;
+            let bytes = read(&s.osu_hash)?;
+            let chart = Chart::parse(&bytes)?;
+            // For converted charts lazer stores the osu!standard rating, which says nothing here.
+            let native = ix.stars.get(&s.osu_hash).copied().filter(|v| chart.mode == 1 && *v > 0.0);
+            let stars = native.map(Ok).unwrap_or_else(|| crate::difficulty::stars(&bytes))?;
             let mut j = Judge::new(chart.notes.clone(), crate::judge::Windows::from_od(chart.od), crate::judge::Matching::Nearest);
+            j.spans = chart.spans.iter().map(|s| (s.start, s.end)).collect();
             rep.presses.iter().for_each(|p| {
                 j.press(*p);
             });
@@ -502,7 +526,7 @@ pub fn import_replays(db: &mut Db, lazer_root: &std::path::Path) -> Result<usize
                 speed: 1.0,
                 config: Config { scroll: 1.0, ..Default::default() },
                 summary: sum,
-                stars: ix.stars.get(&s.osu_hash).copied().unwrap_or(0.0),
+                stars,
                 started: rep.ticks / 10_000_000 - 62_135_596_800,
                 hits: &h,
                 simulated: false,
@@ -517,19 +541,31 @@ pub fn import_replays(db: &mut Db, lazer_root: &std::path::Path) -> Result<usize
     Ok(new)
 }
 
-/// Current level from recent full plays: recent results count more, and no single play dominates.
+/// Working level after each rated full play, oldest first: (rating this play points to, level).
+///
+/// 90% on a chart means its rating is the level. A clean run on something easy only proves a floor,
+/// and a rough run on something hard only a ceiling, so neither may pull the level the wrong way.
+pub fn level_history<'a>(newest_first: &'a [Session]) -> Vec<(f64, f64, &'a Session)> {
+    let mut lv = Level::default().stars;
+    let mut out = Vec::new();
+    for s in newest_first.iter().rev().filter(|s| s.stars > 0.3 && s.speed > 0.95 && s.summary.notes >= 40 && !s.config.looped) {
+        let a = s.summary.accuracy;
+        let points_to = s.stars + ((a - 0.9) * 3.0).clamp(-0.9, 0.35);
+        let floor_only = a >= 0.9 && points_to < lv;
+        let ceiling_only = a < 0.75 && points_to > lv;
+        if !floor_only && !ceiling_only {
+            lv += (points_to - lv) * 0.3;
+        }
+        out.push((points_to, lv, s));
+    }
+    out
+}
+
 pub fn estimate_level(db: &Db) -> Level {
     let mut lv = Level::default();
-    let ss: Vec<Session> = sessions(db, 40).unwrap_or_default().into_iter().filter(|s| s.stars > 0.3 && s.summary.notes >= 40 && s.speed > 0.95).collect();
-    if !ss.is_empty() {
-        let (mut w, mut st) = (0.6, lv.stars * 0.6);
-        for (i, s) in ss.iter().take(12).enumerate() {
-            let k = 0.8f64.powi(i as i32);
-            // 90% on a chart means "this is my level"; each 10% either way is worth ~0.3 stars.
-            st += k * (s.stars + ((s.summary.accuracy - 0.9) * 3.0).clamp(-0.9, 0.35));
-            w += k;
-        }
-        lv.stars = (st / w).clamp(0.8, 6.0);
+    let ss = sessions(db, 60).unwrap_or_default();
+    if let Some(h) = level_history(&ss).last() {
+        lv.stars = h.1.clamp(0.8, 6.0);
     }
     lv.nps = 1.3 + (lv.stars - 1.0).max(0.0) * 1.45;
     if let Ok(h) = recent_hits(db, 25) {
@@ -590,7 +626,7 @@ pub fn advise(db: &Db) -> Advice {
     }
     // Otherwise the first exercise not yet passed.
     for t in &batch {
-        let plays: Vec<&Session> = ss.iter().filter(|s| s.chart_key == t.key && s.speed > 0.95 && !s.config.looped).collect();
+        let plays: Vec<&Session> = ss.iter().filter(|s| s.chart_key == t.key && s.counts()).collect();
         let best = plays.iter().map(|s| s.summary.accuracy).fold(0.0, f64::max);
         if best < t.info.pass {
             let why = if plays.is_empty() {

@@ -14,11 +14,11 @@ pub mod theme;
 pub mod why;
 
 use crate::analyze::Level;
-use crate::audio::{Engine, Pcm};
+use crate::audio::Engine;
 use crate::coach::{self, Advice, Insight, Session};
 use crate::db::Db;
 use crate::input::DrumDevice;
-use crate::library::{self, Entry, IndexReport, Progress, Ref, Source, SourceKind};
+use crate::library::{self, Entry, IndexReport, Progress, Source, SourceKind};
 use crate::plan::{self, Plan};
 use crate::settings::{Bind, Settings};
 use crate::training::{self, Exercise};
@@ -27,7 +27,7 @@ use play::{Ask, Play, PlaySpec};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use theme::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,7 +111,7 @@ pub struct App {
     pub gen_job: Option<Job<anyhow::Result<String>>>,
     pub toast: Option<(String, u64)>,
     pub now: u64,
-    pub cache: Arc<Mutex<Option<(Ref, Pcm)>>>,
+    pub cache: play::Cache,
     tex: HashMap<String, TextureHandle>,
     pub charts: charts::State,
     pub patterns: patterns::State,
@@ -125,6 +125,8 @@ pub struct App {
     /// Menu movements made on the drum, handed to egui with the next frame.
     pub nav_events: Vec<Event>,
     pub simulated: bool,
+    /// Drum hits do not press buttons until then: people drum past the last note.
+    quiet_until: u64,
 }
 
 impl App {
@@ -170,6 +172,7 @@ impl App {
             typing: false,
             nav_events: vec![],
             simulated: false,
+            quiet_until: 0,
             db,
         };
         app.load_sprites(ctx);
@@ -323,6 +326,7 @@ impl App {
             return;
         }
         p.saved = true;
+        self.quiet_until = self.now + 1_500_000_000;
         let r = p.finished().unwrap();
         if r.hits.is_empty() {
             return;
@@ -333,11 +337,15 @@ impl App {
             colors: if p.spec.colors == crate::simplify::Colors::Original { String::new() } else { p.spec.colors.label().into() },
             scroll: self.st.approach_ms,
             looped,
+            passes: r.passes.clone(),
         };
+        // Only a whole assessment, as written and at full speed, may place the practice set.
+        let standard = r.complete && p.speed > 0.95 && p.spec.colors == crate::simplify::Colors::Original;
+        let partial = self.purpose == Purpose::Assessment && !standard;
         let s = coach::NewSession {
             chart_key: &p.spec.key,
             title: &p.spec.title,
-            activity: &p.spec.activity,
+            activity: if partial { "Partial assessment" } else { &p.spec.activity },
             speed: p.speed,
             config: cfg,
             summary: r.summary.clone(),
@@ -347,7 +355,7 @@ impl App {
             hits: &r.hits,
             simulated: p.simulated,
         };
-        let done = self.purpose == Purpose::Assessment && r.complete && !p.simulated;
+        let done = self.purpose == Purpose::Assessment && standard && !p.simulated;
         if let Err(e) = coach::save(&mut self.db, &s) {
             self.toast = Some((format!("This run could not be saved: {e:#}"), self.now));
         }
@@ -434,6 +442,9 @@ impl App {
         }
         // Everywhere else the drum works the menus: rims move, centre chooses.
         if let Some(z) = zone {
+            if ts < self.quiet_until {
+                return true;
+            }
             use crate::judge::Zone::*;
             let ev = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
             self.nav_events.push(match z {

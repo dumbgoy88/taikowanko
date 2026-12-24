@@ -105,6 +105,8 @@ pub enum Outcome {
     /// Index of the note judged by this press.
     Note(usize, NoteResult),
     StrongBonus(usize),
+    /// Counted towards a drumroll or spinner.
+    Roll,
     /// Nothing nearby to hit.
     Stray,
 }
@@ -118,6 +120,12 @@ pub struct Judge {
     pub any_zone: bool,
     pub strays: Vec<Press>,
     pub presses: Vec<Press>,
+    /// Drumrolls and spinners (start, end): strikes inside belong to them, not to the next note.
+    pub spans: Vec<(f64, f64)>,
+    pub roll_hits: usize,
+    /// Playback speed. Note times are chart time; hardware limits are real time.
+    pub speed: f64,
+    missed: Vec<usize>,
     front: usize,
     last_big: Option<(usize, Press)>,
 }
@@ -134,6 +142,10 @@ impl Judge {
             any_zone: false,
             strays: Vec::new(),
             presses: Vec::new(),
+            spans: Vec::new(),
+            roll_hits: 0,
+            speed: 1.0,
+            missed: Vec::new(),
             front: 0,
             last_big: None,
         }
@@ -143,28 +155,49 @@ impl Judge {
         &self.notes
     }
 
-    /// Mark notes whose window has passed. Returns newly missed indices.
-    pub fn advance(&mut self, now: f64) -> Vec<usize> {
-        let mut missed = Vec::new();
+    fn miss(&mut self, i: usize) {
+        self.results[i] = Some(NoteResult { verdict: Verdict::Missed, delta: None, zone: None, strong: false });
+        self.missed.push(i);
+    }
+
+    /// Notes missed since the last call, however they were found out.
+    pub fn take_missed(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.missed)
+    }
+
+    /// Mark notes whose window has passed.
+    pub fn advance(&mut self, now: f64) {
         while self.front < self.notes.len() {
             let i = self.front;
             if self.results[i].is_none() {
                 if now <= self.notes[i].time + self.windows.ok {
                     break;
                 }
-                self.results[i] = Some(NoteResult { verdict: Verdict::Missed, delta: None, zone: None, strong: false });
-                missed.push(i);
+                self.miss(i);
             }
             self.front += 1;
         }
-        missed
+    }
+
+    /// A strike with nothing left to hit may still be a very late attempt at the note before it.
+    /// Calling that "never struck" would hide what is usually uncorrected audio delay.
+    fn late_attempt(&mut self, p: Press) -> Option<Outcome> {
+        let i = (0..self.front).rev().next()?;
+        let d = p.time - self.notes[i].time;
+        let old = self.results[i]?;
+        if self.matching != Matching::Nearest || old.verdict != Verdict::Missed || d > self.windows.ok + 90.0 * self.speed {
+            return None;
+        }
+        let r = NoteResult { verdict: Verdict::BadTiming, delta: Some(d), zone: Some(p.zone), strong: false };
+        self.results[i] = Some(r);
+        Some(Outcome::Note(i, r))
     }
 
     pub fn press(&mut self, p: Press) -> Outcome {
         self.advance(p.time);
         self.presses.push(p);
         if let Some((i, first)) = self.last_big {
-            if p.time - first.time <= STRONG_WINDOW_MS && p.zone != first.zone && p.zone.kind() == first.zone.kind() {
+            if p.time - first.time <= STRONG_WINDOW_MS * self.speed && p.zone != first.zone && p.zone.kind() == first.zone.kind() {
                 self.last_big = None;
                 if let Some(r) = &mut self.results[i] {
                     r.strong = true;
@@ -172,16 +205,32 @@ impl Judge {
                 return Outcome::StrongBonus(i);
             }
         }
-        let Some(mut i) = (self.front..self.notes.len()).find(|&i| self.results[i].is_none()) else {
-            self.strays.push(p);
-            return Outcome::Stray;
+        let open = |s: &Self, from: usize| (from..s.notes.len()).find(|&i| s.results[i].is_none());
+        if self.matching == Matching::Nearest {
+            // Mashing a roll must not eat the note that follows it. A note from before the roll may
+            // still be struck late.
+            if let Some(&(start, _)) = self.spans.iter().find(|s| p.time >= s.0 - 1.0 && p.time < s.1) {
+                if open(self, self.front).is_none_or(|i| self.notes[i].time > start) {
+                    self.roll_hits += 1;
+                    return Outcome::Roll;
+                }
+            }
+        }
+        let Some(mut i) = open(self, self.front) else {
+            return self.late_attempt(p).unwrap_or_else(|| {
+                self.strays.push(p);
+                Outcome::Stray
+            });
         };
         if self.matching == Matching::Nearest {
-            while let Some(next) = self.notes.get(i + 1).filter(|_| self.results[i + 1].is_none()) {
+            while let Some(j) = open(self, i + 1) {
+                let next = self.notes[j];
                 let (a, b) = ((p.time - self.notes[i].time).abs(), (p.time - next.time).abs());
                 let color_fix = next.kind == p.zone.kind() && self.notes[i].kind != p.zone.kind();
                 if p.time > self.notes[i].time && (b < a * 0.6 || (color_fix && b < a)) {
-                    i += 1;
+                    // Striking a later note settles the earlier one: hands do not go back in time.
+                    self.miss(i);
+                    i = j;
                 } else {
                     break;
                 }
@@ -190,8 +239,10 @@ impl Judge {
         let n = self.notes[i];
         let delta = p.time - n.time;
         if delta < -self.windows.miss {
-            self.strays.push(p);
-            return Outcome::Stray;
+            return self.late_attempt(p).unwrap_or_else(|| {
+                self.strays.push(p);
+                Outcome::Stray
+            });
         }
         let verdict = if !self.any_zone && p.zone.kind() != n.kind {
             Verdict::WrongColor

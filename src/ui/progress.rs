@@ -27,13 +27,8 @@ impl Default for State {
     }
 }
 
-/// Level implied by each rated full play, oldest first.
-fn levels(ss: &[Session]) -> Vec<(f64, &Session)> {
-    ss.iter().rev().filter(|s| s.stars > 0.3 && s.speed > 0.95 && s.summary.notes >= 40).map(|s| (s.stars + ((s.summary.accuracy - 0.9) * 3.0).clamp(-0.9, 0.35), s)).collect()
-}
-
 pub fn level_line(app: &App, ui: &mut Ui, h: f32) {
-    let v = levels(&app.sessions);
+    let v = coach::level_history(&app.sessions);
     if v.len() < 3 {
         ui.label("Your progress line appears after three full songs.");
         return;
@@ -41,10 +36,8 @@ pub fn level_line(app: &App, ui: &mut Ui, h: f32) {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let p = ui.painter_at(r);
     p.rect_filled(r, 0.0, PAPER);
-    // Smoothed, because single plays jump around.
-    let mut s = v[0].0;
-    let line: Vec<f64> = v.iter().map(|x| { s += (x.0 - s) * 0.35; s }).collect();
-    let (lo, hi) = v.iter().fold((f64::MAX, f64::MIN), |a, x| (a.0.min(x.0), a.1.max(x.0)));
+    let line: Vec<f64> = v.iter().map(|x| x.1).collect();
+    let (lo, hi) = v.iter().fold((f64::MAX, f64::MIN), |a, x| (a.0.min(x.0).min(x.1), a.1.max(x.0).max(x.1)));
     let (lo, hi) = (lo - 0.12, hi.max(lo + 0.5) + 0.12);
     let q = |i: usize, y: f64| pos2(r.left() + 36.0 + i as f32 / (v.len() - 1) as f32 * (r.width() - 48.0), r.bottom() - 8.0 - ((y - lo) / (hi - lo)) as f32 * (r.height() - 16.0));
     for k in 0..=2 {
@@ -59,11 +52,12 @@ pub fn level_line(app: &App, ui: &mut Ui, h: f32) {
     if let Some(m) = resp.hover_pos() {
         if let Some((i, x)) = v.iter().enumerate().min_by(|a, b| (q(a.0, 0.0).x - m.x).abs().total_cmp(&(q(b.0, 0.0).x - m.x).abs())) {
             p.circle_stroke(q(i, x.0), 6.0, Stroke::new(2.0, INK));
-            resp.on_hover_text_at_pointer(format!("{}\n★{:.2} at {:.0}%", x.1.title, x.1.stars, x.1.summary.accuracy * 100.0));
+            resp.on_hover_text_at_pointer(format!("{}\n★{:.2} at {:.0}%", x.2.title, x.2.stars, x.2.summary.accuracy * 100.0));
         }
     }
     let d = line.last().unwrap() - line[0];
-    ui.label(small(format!("Working level about {:.1}★{}", app.level.stars, if d > 0.08 { format!(", up {d:.1} over {} songs", v.len()) } else { String::new() })));
+    ui.label(small(format!("Working level about {:.1}★{}", app.level.stars, if d > 0.08 { format!(", up {d:.1} over {} songs", v.len()) } else { String::new() })))
+        .on_hover_text("In taiko stars. Converted osu!standard maps are rated as taiko here, which is often much lower than the number osu! shows for them.");
 }
 
 fn when(t: i64) -> String {

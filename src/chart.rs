@@ -227,6 +227,8 @@ impl Chart {
                 _ => {}
             }
         }
+        c.timing.retain(|t| t.time.abs() < 1e8);
+        c.scroll.retain(|t| t.time.abs() < 1e8);
         c.timing.sort_by(|a, b| a.time.total_cmp(&b.time));
         c.scroll.sort_by(|a, b| a.time.total_cmp(&b.time));
         if c.timing.is_empty() {
@@ -336,6 +338,11 @@ impl Chart {
         self.spans.iter().map(|s| s.end).fold(n, f64::max)
     }
 
+    /// A section end that safely includes the last object (section ends are exclusive).
+    pub fn end(&self) -> f64 {
+        self.last_time() + 2.0
+    }
+
     /// The BPM covering most of the played length.
     pub fn main_bpm(&self) -> f64 {
         let (first, last) = (self.first_time(), self.last_time());
@@ -361,8 +368,8 @@ impl Chart {
             let mut k = 0u32;
             // Extend the first section backwards so lead-ins and pickups have barlines too.
             if i == 0 {
-                k = 0;
-                let back = ((tp.time + 4000.0) / len).floor().max(0.0) as i64;
+                // Bounded, because a broken file can put the first timing point hours in.
+                let back = ((tp.time + 4000.0) / len).floor().clamp(0.0, 2000.0) as i64;
                 for b in (1..=back).rev() {
                     out.push(tp.time - b as f64 * len);
                 }

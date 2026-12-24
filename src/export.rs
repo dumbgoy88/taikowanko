@@ -27,7 +27,7 @@ pub fn osz(e: &Entry, dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let base = safe(&format!("{} - {}", chart.meta.artist, chart.meta.title));
     let short: String = safe(&chart.meta.version).chars().take(48).collect();
-    let out = dir.join(format!("{base} ({}).osz", short.trim()));
+    let mut out = dir.join(format!("{base} ({}).osz", short.trim()));
     let tmp = out.with_extension("osz.part");
     {
         let mut z = zip::ZipWriter::new(std::fs::File::create(&tmp)?);
@@ -42,6 +42,13 @@ pub fn osz(e: &Entry, dir: &Path) -> Result<PathBuf> {
             z.write_all(&b)?;
         }
         z.finish()?;
+    }
+    // Never replace a different earlier export; writing the same one again changes nothing.
+    let new = std::fs::read(&tmp)?;
+    let mut n = 2;
+    while out.exists() && std::fs::read(&out).map(|old| old != new).unwrap_or(true) {
+        out = dir.join(format!("{base} ({}) {n}.osz", short.trim()));
+        n += 1;
     }
     std::fs::rename(&tmp, &out)?;
     Ok(out)

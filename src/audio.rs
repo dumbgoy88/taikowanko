@@ -442,12 +442,13 @@ impl Engine {
         self.speed = speed;
         let to = |ms: f64| (ms / speed * RATE as f64 / 1000.0).round() as i64;
         let cues = cues.iter().map(|c| Cue { frame: to(c.0), sound: c.1, gain: c.2 }).collect();
+        // Until the callback picks the command up, report the start position. This must be in place
+        // before the command is visible, or a fast callback's "playing" would be overwritten and the
+        // clock would stand still while the music runs.
+        let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.paused_at = Some(to(from_ms));
+        s.playing = false;
         let _ = self.tx.send(Cmd::Play { pcm, from: to(from_ms), cues, gain });
-        if let Ok(mut s) = self.shared.lock() {
-            // Until the callback picks the command up, report the start position.
-            s.paused_at = Some(to(from_ms));
-            s.playing = false;
-        }
     }
 
     pub fn pause(&mut self, p: bool) {

@@ -11,6 +11,7 @@ use crate::{analyze, difficulty};
 use anyhow::{Context, Result, bail};
 use md5::{Digest, Md5};
 use std::io::{BufRead, Read};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
@@ -99,6 +100,10 @@ pub fn args(i: &Install, r: &Request, out: &Path) -> Vec<String> {
     a
 }
 
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
 fn cache_key(i: &Install, r: &Request) -> String {
     let m = std::fs::metadata(&r.audio).ok();
     let id = format!("{}|{:?}|{:?}|{}|{:.2}|{}|{:?}", r.audio.display(), m.as_ref().map(|m| m.len()), m.and_then(|m| m.modified().ok()), i.config, r.target, r.seed, r.limit_s);
@@ -122,6 +127,8 @@ pub fn generate(i: &Install, r: &Request, progress: &library::Progress) -> Resul
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
+        // Own process group, so that cancelling also reaches any workers it starts.
+        .process_group(0)
         .spawn()
         .context("could not start the generator")?;
     let err = child.stderr.take().unwrap();
@@ -156,6 +163,8 @@ pub fn generate(i: &Install, r: &Request, progress: &library::Progress) -> Resul
             }
         }
         if progress.cancel.load(Ordering::Relaxed) {
+            // Safety: plain syscall; a negative id addresses the group created above.
+            unsafe { kill(-(child.id() as i32), 9) };
             let _ = child.kill();
             let _ = child.wait();
             let _ = std::fs::remove_dir_all(&out);

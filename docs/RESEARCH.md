@@ -8,7 +8,11 @@ Japanese pages where only excerpts were available; those are marked (excerpt).
 Judging the replays with this app reproduces osu!'s own great/ok/miss counts exactly on five plays
 and within one hit on the sixth, so the numbers below can be trusted to that extent.
 
-- Timing is steady: average error between −5 and +19 ms, spread 25–35 ms.
+- **The star numbers were misleading.** Five of the six plays were osu!standard maps converted to
+  taiko, and lazer stores their standard rating. Rated as taiko they are 0.89 to 1.49★, not 1.7 to
+  2.7★. The working level comes out near 1.15★ taiko.
+- Hits that land are steady: average error between −5 and +19 ms, spread 25–35 ms.
+- Mistakes are mixed: 77 on the wrong zone, 70 never struck, 39 struck far too late.
 - After a colour change 82% of notes are hit, on a repeated colour 92% (571 notes each, compared at
   matching note spacing). This is the clearest weakness.
 - DKK groups: 43% against 88% for other three-note groups at the same speed, but over only seven

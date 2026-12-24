@@ -207,7 +207,7 @@ pub fn hard_spots(c: &Chart, level: &Level, max: usize) -> Vec<HardSpot> {
     let span = if tempo_fold(c.main_bpm()) < 0.9 { 4 } else { 2 };
     let mut out = Vec::new();
     for i in 0..measures.len() {
-        let (a, b) = (measures[i], measures.get(i + span).copied().unwrap_or(c.last_time() + 1.0));
+        let (a, b) = (measures[i], measures.get(i + span).copied().unwrap_or(c.end()));
         let r = c.note_range(a, b);
         if r.len() < 3 || b - a > 15000.0 {
             continue;

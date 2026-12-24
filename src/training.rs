@@ -451,34 +451,40 @@ pub fn build_batch(db: &Db, level: &Level, avoid: &HashSet<String>) -> Result<Ve
     });
     let mut found = found.into_inner().unwrap();
     found.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then_with(|| a.1.entry.key.cmp(&b.1.entry.key)));
-    db.conn.execute("DELETE FROM charts WHERE key IN (SELECT chart_key FROM training WHERE slot > 0)", [])?;
-    db.conn.execute("DELETE FROM training WHERE slot > 0", [])?;
     let mut used: HashSet<String> = HashSet::new();
-    let mut out = Vec::new();
+    let mut chosen: Vec<(usize, Pick)> = Vec::new();
     // Burst exercises have the fewest candidates, so they choose first.
     for i in [2, 3, 5, 4, 1, 0] {
-        let s = &SLOTS[i];
-        let range = (s.range.0 + shift, s.range.1 + shift);
         let title = |p: &Pick| p.entry.meta.title.to_lowercase();
         let Some(k) = found.iter().position(|(j, p)| *j == i && !used.contains(&p.entry.set_key) && !used.contains(&title(p))) else { continue };
-        let (_, mut p) = found.remove(k);
+        let (_, p) = found.remove(k);
         used.insert(p.entry.set_key.clone());
         used.insert(title(&p));
+        chosen.push((i, p));
+    }
+    if chosen.is_empty() {
+        bail!("None of the installed charts could be simplified into the target range. Your current set was kept.");
+    }
+    // Swap old for new in one step: a failure anywhere leaves the current set in place.
+    let tx = db.conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM charts WHERE key IN (SELECT chart_key FROM training WHERE slot > 0)", [])?;
+    tx.execute("DELETE FROM training WHERE slot > 0", [])?;
+    let mut out = Vec::new();
+    for (i, mut p) in chosen {
+        let s = &SLOTS[i];
+        let range = (s.range.0 + shift, s.range.1 + shift);
         let mut info = describe(s, range, &p, played.contains(&p.entry.set_key));
         if s.bursts.1 > 0.0 && !place.note.is_empty() {
             info.why_song = format!("{} {}", info.why_song, place.note);
         }
-        let warn = validate(&p.chart, None);
-        info.note = warn.join(" ");
+        info.note = validate(&p.chart, None).join(" ");
         brand(&mut p.chart, &p.entry, i + 1, s.focus, p.stars);
         let id = library::hex(&<md5::Md5 as md5::Digest>::digest(p.chart.to_osu()))[..10].to_string();
         let key = store(db, i + 1, &p.chart, &p.entry, &info, &format!("tw{:02}-{id}", i + 1))?;
         db.set(&format!("source:{key}"), &p.entry.set_key)?;
         out.push(Exercise { slot: i + 1, key, info });
     }
-    if out.is_empty() {
-        bail!("None of the installed charts could be simplified into the target range.");
-    }
+    tx.commit()?;
     out.sort_by_key(|e| e.slot);
     Ok(out)
 }

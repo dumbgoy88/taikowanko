@@ -198,7 +198,7 @@ pub fn build(db: &Db, len: Length, seed: u64) -> Result<Plan> {
     let level = coach::estimate_level(db);
     let set = training::list(db)?;
     let sessions = coach::sessions(db, 80)?;
-    let passed = |k: &str, need: f64| sessions.iter().any(|s| s.chart_key == k && s.summary.accuracy >= need && !s.config.looped);
+    let passed = |k: &str, need: f64| sessions.iter().any(|s| s.chart_key == k && s.summary.accuracy >= need && s.counts());
     let at = set.iter().position(|t| !passed(&t.key, t.info.pass)).unwrap_or(set.len().saturating_sub(1));
     let spec_of = |k: &str| library::entry(db, k).filter(|e| e.audio.as_ref().is_none_or(library::Ref::exists)).and_then(|e| entry_spec(&e).ok());
     let mut steps: Vec<Step> = Vec::new();

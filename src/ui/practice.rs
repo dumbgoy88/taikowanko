@@ -37,7 +37,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         return;
                     }
                     for (i, t) in app.batch.clone().iter().enumerate() {
-                        let best = app.sessions.iter().filter(|s| s.chart_key == t.key && !s.config.looped && s.speed > 0.95).map(|s| s.summary.accuracy).fold(0.0, f64::max);
+                        let best = app.sessions.iter().filter(|s| s.chart_key == t.key && s.counts()).map(|s| s.summary.accuracy).fold(0.0, f64::max);
                         if row(ui, app, i, t, best) {
                             app.practice.selected = i;
                         }
