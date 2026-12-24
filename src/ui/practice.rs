@@ -110,7 +110,7 @@ fn row(ui: &mut Ui, app: &App, i: usize, t: &crate::training::Exercise, best: f6
     p.text(r.left_top() + vec2(50.0, 6.0), Align2::LEFT_TOP, &t.info.focus, bold(15.0), INK);
     let song = t.info.original.split(" [").next().unwrap_or("");
     p.with_clip_rect(Rect::from_min_max(r.min, r.max - vec2(96.0, 0.0))).text(r.left_top() + vec2(50.0, 27.0), Align2::LEFT_TOP, song, body(13.0), MUTED);
-    p.text(r.right_top() + vec2(-10.0, 6.0), Align2::RIGHT_TOP, format!("★{:.2}", t.info.measured), px(15.0), INK);
+    p.text(r.right_top() + vec2(-10.0, 6.0), Align2::RIGHT_TOP, format!("★{:.2}", t.info.measured), bold(14.5), INK);
     let (s, c) = if best >= t.info.pass { (format!("{:.0}% passed", best * 100.0), GREEN) } else if best > 0.0 { (format!("best {:.0}%", best * 100.0), MUTED) } else { ("new".into(), RED) };
     p.text(r.right_top() + vec2(-10.0, 27.0), Align2::RIGHT_TOP, s, body(13.0), c);
     if resp.has_focus() {

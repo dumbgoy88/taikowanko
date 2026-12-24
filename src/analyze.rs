@@ -5,7 +5,7 @@ use crate::pattern::{self, Group, Subdiv, groups, tempo_fold};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the meaning of any stored statistic changes; cached rows are then recomputed.
-pub const STATS_VERSION: u32 = 3;
+pub const STATS_VERSION: u32 = 4;
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Stats {
@@ -238,7 +238,7 @@ pub fn hard_spots(c: &Chart, level: &Level, max: usize) -> Vec<HardSpot> {
         }
         let cross = inside.iter().filter(|g| g.len >= 3 && g.crosses_beat()).count();
         if cross > 0 {
-            why.push((0.3 * cross as f64, "a group starts off the beat and runs across it".into()));
+            why.push((0.15 * cross as f64, "groups that start off the beat".into()));
         }
         let kinds: std::collections::HashSet<Subdiv> = inside.iter().filter(|g| g.len > 1).map(|g| g.subdiv).collect();
         if kinds.contains(&Subdiv::Triplet) && kinds.contains(&Subdiv::Sixteenth) {

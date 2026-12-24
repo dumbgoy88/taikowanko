@@ -166,10 +166,11 @@ impl Default for Settings {
             music_volume: 0.75,
             hit_volume: 0.7,
             tick_volume: 0.6,
-            approach_ms: 2400.0,
+            // With this note size, 16ths at 130 BPM (115 ms) sit side by side instead of overlapping.
+            approach_ms: 1900.0,
             spacing: Spacing::Time,
             lane_height: 132.0,
-            note_size: 0.56,
+            note_size: 0.47,
             lane_light: 0.12,
             background: 0.0,
             show_judgment: true,

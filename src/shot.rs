@@ -29,10 +29,12 @@ pub fn run(a: &[String]) -> Result<()> {
     let mut g = Gfx::new(&video, size)?;
     let engine = Engine::new(audio.as_ref(), 256);
     let mut app = App::new(&g.ctx, Db::open_default()?, engine);
-    app.simulated = true;
-    if let Ok(s) = std::env::var("SHOT_SCALE") {
-        app.st.ui_scale = s.parse().unwrap_or(1.0);
-    }
+    // Recording scripted runs is only possible into a separate data folder.
+    app.simulated = !(std::env::var_os("SHOT_RECORD").is_some() && std::env::var_os("TAIKOWANKO_DATA").is_some());
+    app.st.ui_scale = std::env::var("SHOT_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    // Overlay defaults, whatever the data folder last saved.
+    let scale = app.st.ui_scale;
+    app.st = taikowanko::settings::Settings { sources: app.st.sources.clone(), ui_scale: scale, ..Default::default() };
     let mut pump = sdl.event_pump()?;
     let mut step = |g: &mut Gfx, app: &mut App, cap: Option<&std::path::Path>| {
         while pump.poll_event().is_some() {}
@@ -81,6 +83,36 @@ pub fn run(a: &[String]) -> Result<()> {
             lane = true;
         }
         "settings" => app.tab = Tab::Settings,
+        "nav" => {
+            // Drive the menus with the drum alone: rim to step, centre to choose.
+            let hit = |app: &mut App, z: Zone| app.press(app.st.zones[z.index()][0], sdl3_ticks_ns());
+            for _ in 0..4 {
+                step(&mut g, &mut app, None);
+            }
+            // Focus starts on "Start"; walk back to the Practice tab and open it.
+            for _ in 0..40 {
+                if app.tab == Tab::Practice {
+                    break;
+                }
+                hit(&mut app, Zone::LeftKa);
+                step(&mut g, &mut app, None);
+                step(&mut g, &mut app, None);
+                if g.ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("tab", 1usize))) {
+                    hit(&mut app, Zone::RightDon);
+                    step(&mut g, &mut app, None);
+                    step(&mut g, &mut app, None);
+                }
+            }
+            println!("tab reached with the drum: {:?}", app.tab);
+        }
+        "plans" => {
+            for l in [Length::Quick, Length::Standard, Length::Extended] {
+                let p = plan::build(&app.db, l, 12345)?;
+                let secs = |s: &plan::Step| plan::seconds(&s.spec);
+                println!("{}: {:.1} min of playing", p.name, p.steps.iter().map(secs).sum::<f64>() / 60.0);
+                p.steps.iter().for_each(|s| println!("   {:>4.0}s  {}  |  {}  {}", secs(s), s.title, s.spec.title, s.spec.subtitle));
+            }
+        }
         "interlude" => app.start_plan(Length::Standard),
         "assessment" | "assessment-results" => app.start_assessment(),
         "pause" | "play" | "clean" | "results" | "notation" | "don" | "runs" => {
@@ -94,8 +126,15 @@ pub fn run(a: &[String]) -> Result<()> {
                 "runs" => Colors::Runs,
                 _ => Colors::Original,
             };
+            let short = scene == "results";
             app.start_entry(&first, |mut s| {
                 s.colors = c;
+                if short {
+                    // Enough notes for feedback without waiting for the whole song.
+                    let a = s.chart.measure_at(s.chart.first_time() + 60_000.0).0;
+                    let b = s.chart.measure_at(a + 26_000.0).0;
+                    s.section = Some((a, b));
+                }
                 s
             });
         }

@@ -40,10 +40,14 @@ pub fn install(ctx: &Context) {
     add("round", include_bytes!("../../assets/fonts/MPLUSRounded1c-Medium.ttf"));
     add("round-b", include_bytes!("../../assets/fonts/MPLUSRounded1c-ExtraBold.ttf"));
     add("dot", include_bytes!("../../assets/fonts/DotGothic16-Regular.ttf"));
-    f.families.insert(FontFamily::Proportional, vec!["round".into(), "dot".into()]);
-    f.families.insert(FontFamily::Monospace, vec!["dot".into(), "round".into()]);
-    f.families.insert(FontFamily::Name("bold".into()), vec!["round-b".into(), "dot".into()]);
-    f.families.insert(FontFamily::Name("pixel".into()), vec!["dot".into(), "round".into()]);
+    // Korean and rarer kanji come from the system font when there is one.
+    let cjk = ["/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"].iter().find_map(|p| std::fs::read(p).ok());
+    let extra = cjk.map(|b| f.font_data.insert("cjk".into(), Arc::new(FontData::from_owned(b)))).is_some();
+    let chain = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).chain(extra.then(|| "cjk".to_string())).collect() };
+    f.families.insert(FontFamily::Proportional, chain(&["round", "dot"]));
+    f.families.insert(FontFamily::Monospace, chain(&["dot", "round"]));
+    f.families.insert(FontFamily::Name("bold".into()), chain(&["round-b", "dot"]));
+    f.families.insert(FontFamily::Name("pixel".into()), chain(&["dot", "round"]));
     ctx.set_fonts(f);
     ctx.set_theme(Theme::Light);
     ctx.all_styles_mut(|s| {
@@ -209,7 +213,7 @@ pub fn heading(text: impl Into<String>) -> RichText {
 
 /// Star rating chip.
 pub fn stars(ui: &mut Ui, v: f64) -> Response {
-    let g = ui.painter().layout_no_wrap(format!("★{v:.2}"), px(15.0), NIGHT);
+    let g = ui.painter().layout_no_wrap(format!("★{v:.2}"), bold(14.0), NIGHT);
     let (r, resp) = ui.allocate_exact_size(g.size() + vec2(12.0, 4.0), Sense::hover());
     ui.painter().rect_filled(r, 0.0, star_color(v));
     ui.painter().galley(r.center() - g.size() / 2.0, g, NIGHT);
@@ -256,22 +260,36 @@ pub fn note(p: &Painter, c: Pos2, r: f32, k: crate::chart::Kind, alpha: f32) {
     }
 }
 
-/// Faint repeating hemp-leaf motif for large empty surfaces.
-pub fn hemp(p: &Painter, r: Rect, s: f32, col: Color32) {
-    let h = s * 0.866;
-    let st = Stroke::new(1.0, col);
-    let (cols, rows) = ((r.width() / s) as i32 + 2, (r.height() / h) as i32 + 2);
-    let p = p.with_clip_rect(r.intersect(p.clip_rect()));
-    for j in 0..rows {
-        for i in 0..cols {
-            let o = pos2(r.left() + i as f32 * s + if j % 2 == 0 { 0.0 } else { s / 2.0 }, r.top() + j as f32 * h);
+/// Faint repeating hemp-leaf motif, drawn once into a small seamless tile.
+pub fn hemp_tile() -> ColorImage {
+    let (w, h) = (96usize, 168usize); // one lattice period at 2x
+    let (s, dy) = (96.0f32, 84.0f32);
+    let mut segs = Vec::new();
+    for j in -1..=3 {
+        for i in -1..=2 {
+            let o = vec2(i as f32 * s + if j % 2 == 0 { 0.0 } else { s / 2.0 }, j as f32 * dy);
             for k in 0..6 {
+                let dir = |a: f32| vec2(a.cos() * s, a.sin() * s * dy / (s * 0.866));
                 let a = k as f32 * std::f32::consts::FRAC_PI_3;
-                p.line_segment([o, o + vec2(a.cos(), a.sin()) * s * 0.5], st);
-                let b = a + std::f32::consts::FRAC_PI_6;
-                let tip = o + vec2(b.cos(), b.sin()) * s * 0.577;
-                p.line_segment([o + vec2(a.cos(), a.sin()) * s * 0.5, tip], st);
+                let (mid, tip) = (o + dir(a) * 0.5, o + dir(a + std::f32::consts::FRAC_PI_6) * 0.577);
+                segs.push((o, mid));
+                segs.push((mid, tip));
             }
         }
     }
+    let mut img = ColorImage::filled([w, h], Color32::TRANSPARENT);
+    for y in 0..h {
+        for x in 0..w {
+            let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
+            let d = segs.iter().map(|(a, b)| { let ab = *b - *a; let t = ((p - *a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0); (p - *a - ab * t).length() }).fold(f32::MAX, f32::min);
+            let cover = (1.6 - d).clamp(0.0, 1.0);
+            img[(x, y)] = SHADE.gamma_multiply(0.33 * cover);
+        }
+    }
+    img
+}
+
+pub fn hemp(p: &Painter, r: Rect, tile: &TextureHandle) {
+    let uv = Rect::from_min_size(pos2(0.0, 0.0), vec2(r.width() / 48.0, r.height() / 84.0));
+    p.image(tile.id(), r, uv, Color32::WHITE);
 }

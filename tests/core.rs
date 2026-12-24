@@ -1,0 +1,515 @@
+//! Behavioural tests on synthetic charts. No personal files are needed or committed.
+
+use taikowanko::analyze::{Level, hard_spots, stats};
+use taikowanko::chart::{Chart, Kind, Note, SpanKind};
+use taikowanko::coach::{self, Hit, NewSession};
+use taikowanko::db::Db;
+use taikowanko::difficulty;
+use taikowanko::drill::{assessment, bars_to_notes, drill_chart, pattern_drill};
+use taikowanko::judge::{Judge, Matching, Outcome, Press, Verdict, Windows, Zone};
+use taikowanko::library::{self, Progress, Ref, Source, SourceKind};
+use taikowanko::pattern::{Hand, Sticking, Subdiv, groups, sticking};
+use taikowanko::simplify::{Colors, Recipe, Rhythm, recolor, simplify};
+use taikowanko::training::validate;
+
+fn osu(timing: &str, objects: &str) -> String {
+    format!(
+        "osu file format v14\n\n[General]\nAudioFilename: a b.mp3\nMode: 1\n\n[Metadata]\nTitle:Test\nTitleUnicode:テスト: 夜\nArtist:Someone\nCreator:Mapper\nVersion:Oni\n\n\
+         [Difficulty]\nHPDrainRate:5\nCircleSize:5\nOverallDifficulty:4\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[Events]\n0,0,\"bg.jpg\",0,0\n\n[TimingPoints]\n{timing}\n\n[HitObjects]\n{objects}\n"
+    )
+}
+
+/// A busy chart: 16th bursts, colour changes and 8ths over 32 bars at 120 BPM.
+fn busy() -> Chart {
+    let bars = ["D-K-DDK-K-D-KKD-", "D-DKDDK-D-K-D---", "DDKDK---K-K-DDD-", "D-K-D-KKDKD-D---"];
+    let t: Vec<&str> = bars.iter().copied().cycle().take(32).collect();
+    drill_chart("busy", 120.0, bars_to_notes(&t, 120.0, 0.0))
+}
+
+// ---- parsing ---------------------------------------------------------------------------------
+
+#[test]
+fn parses_objects_metadata_and_events() {
+    let c = Chart::parse(osu("0,500,4,1,0,70,1,0", "256,192,0,1,0\n256,192,500,1,8\n256,192,1000,1,4\n256,192,1500,1,14,0:0:0:0:\n100,100,2000,2,0,L|240:100,2,140\n256,192,4000,12,0,5000").as_bytes()).unwrap();
+    let k: Vec<(f64, Kind, bool)> = c.notes.iter().map(|n| (n.time, n.kind, n.big)).collect();
+    assert_eq!(k, [(0.0, Kind::Don, false), (500.0, Kind::Ka, false), (1000.0, Kind::Don, true), (1500.0, Kind::Ka, true)]);
+    assert_eq!(c.meta.title_unicode, "テスト: 夜");
+    assert_eq!((c.meta.audio.as_str(), c.meta.background.as_str()), ("a b.mp3", "bg.jpg"));
+    // 140 px at 140 px per 500 ms, there and back.
+    assert!((c.spans[0].end - 3000.0).abs() < 0.01);
+    assert!(matches!(c.spans[1].kind, SpanKind::Swell { hits } if hits > 1));
+}
+
+#[test]
+fn bpm_changes_and_inherited_points() {
+    let t = "0,500,4,1,0,70,1,0\n2000,-50,4,1,0,70,0,1\n4000,300,3,1,0,70,1,0\n5000,-200,3,1,0,70,0,0";
+    let c = Chart::parse(osu(t, "256,192,0,1,0\n256,192,9000,1,0").as_bytes()).unwrap();
+    assert_eq!(c.timing.len(), 2);
+    assert_eq!((c.timing_at(3999.0).bpm(), c.timing_at(4000.0).bpm()), (120.0, 200.0));
+    assert_eq!((c.sv_at(0.0), c.sv_at(2500.0), c.sv_at(4500.0), c.sv_at(5000.0)), (1.0, 2.0, 1.0, 0.5));
+    assert!(c.kiai_at(2500.0) && !c.kiai_at(4500.0));
+    assert_eq!(c.measure_at(4950.0), (4900.0, 5800.0));
+    let m = c.measures(9000.0);
+    assert!(m.contains(&2000.0) && m.contains(&4000.0) && m.contains(&4900.0) && !m.contains(&6000.0));
+}
+
+#[test]
+fn malformed_charts_never_panic() {
+    let bad = [
+        "",
+        "not an osu file",
+        "osu file format v14",
+        "osu file format v14\n[TimingPoints]\n,,,\n[HitObjects]\n1,2",
+        "osu file format v14\n[General]\nMode: 1\n[TimingPoints]\n0,NaN\n0,inf,4\n0,0,4\n[HitObjects]\nx,y,z,1,0",
+        "osu file format v14\n[General]\nMode: 3\n[TimingPoints]\n0,500\n",
+        "osu file format v14\n[General]\nMode: 99\n[TimingPoints]\n0,500\n",
+    ];
+    for b in bad {
+        assert!(Chart::parse(b.as_bytes()).is_err() || Chart::parse(b.as_bytes()).unwrap().notes.is_empty(), "{b}");
+    }
+    let c = Chart::parse(osu("0,500,4", "256,192,nope,1,0\n256,192\n,,,,\n256,192,1e99,1,0\n256,192,700,1,8\n0,0,800,2,0,L|1:1").as_bytes()).unwrap();
+    // Unreadable numbers fall back to 0 like osu!; absurd times are dropped.
+    assert!(c.notes.iter().any(|n| n.time == 700.0) && c.notes.iter().all(|n| n.time.abs() < 1e8));
+    let _ = (stats(&c), groups(&c), hard_spots(&c, &Level::default(), 3), c.to_osu());
+    let _ = Chart::parse(&[0xff, 0xfe, 0x00, 0x6f]).is_err();
+}
+
+#[test]
+fn export_round_trips_exactly() {
+    let src = Chart::parse(
+        osu("-20,461.538461538462,4,1,0,70,1,0\n1000,-80,4,1,0,70,0,1\n8000,400,4,1,0,70,1,0", "256,192,-20,1,0\n256,192,441,1,12\n0,192,2000,2,4,L|300:192,1,300\n256,192,8000,1,2\n256,192,9000,12,0,9900").as_bytes(),
+    )
+    .unwrap();
+    let back = Chart::parse(src.to_osu().as_bytes()).unwrap();
+    assert_eq!(back.notes, src.notes);
+    assert_eq!(back.timing, src.timing);
+    assert_eq!(back.meta, src.meta);
+    for (a, b) in back.spans.iter().zip(&src.spans) {
+        assert!((a.start - b.start).abs() < 1e-6 && (a.end - b.end).abs() < 1e-6);
+    }
+    for t in [0.0, 500.0, 1000.0, 7000.0, 8000.0, 9000.0] {
+        assert!((back.sv_at(t) - src.sv_at(t)).abs() < 1e-9 && back.kiai_at(t) == src.kiai_at(t), "at {t}");
+    }
+    assert!((difficulty::chart_stars(&src) - difficulty::chart_stars(&back)).abs() < 1e-9);
+}
+
+#[test]
+fn audio_offset_moves_nothing_but_the_first_beat() {
+    // The same song with its timing point 137 ms later must group and rate identically.
+    let a = busy();
+    let mut b = a.clone();
+    b.timing[0].time += 137.0;
+    b.notes.iter_mut().for_each(|n| n.time += 137.0);
+    assert_eq!(stats(&a), stats(&b));
+    assert!((difficulty::chart_stars(&a) - difficulty::chart_stars(&b)).abs() < 1e-3);
+}
+
+// ---- patterns --------------------------------------------------------------------------------
+
+#[test]
+fn all_three_note_groups_are_recognised_as_bursts() {
+    for p in ["DDD", "DDK", "DKD", "DKK", "KDD", "KDK", "KKD", "KKK"] {
+        for bpm in [70.0, 120.0, 180.0] {
+            let c = pattern_drill(p, Subdiv::Sixteenth, bpm, 8);
+            let g = groups(&c);
+            assert_eq!(g.len(), 8, "{p} at {bpm}");
+            assert!(g.iter().all(|g| g.colors(&c.notes) == p && g.is_burst()), "{p} at {bpm}");
+        }
+        let c = pattern_drill(p, Subdiv::Sixteenth, 120.0, 8);
+        let s = stats(&c);
+        assert_eq!((s.bursts[0], s.longest_burst, s.triplet_groups), (8, 3, 0));
+        assert_eq!(s.top_bursts, vec![(p.to_string(), 8)]);
+    }
+}
+
+#[test]
+fn a_triplet_is_not_a_burst_of_sixteenths() {
+    let bpm = 120.0;
+    let trip = drill_chart("t", bpm, bars_to_notes(&["DDD---DDD---", "DKK---DKK---"], bpm, 0.0));
+    let sixt = drill_chart("s", bpm, bars_to_notes(&["DDD-----DDD-----", "DKK-----DKK-----"], bpm, 0.0));
+    assert!(groups(&trip).iter().all(|g| g.len == 3 && g.subdiv == Subdiv::Triplet));
+    assert!(groups(&sixt).iter().all(|g| g.len == 3 && g.subdiv == Subdiv::Sixteenth));
+    assert_eq!((stats(&trip).triplet_groups, stats(&sixt).triplet_groups), (4, 0));
+    // Decimal beat lengths and millisecond rounding, as found in real files.
+    let bpm = 173.0;
+    let mut c = drill_chart("r", bpm, bars_to_notes(&["DDD---KKK---"], bpm, 0.0));
+    c.notes.iter_mut().for_each(|n| n.time = n.time.round());
+    assert!(groups(&c).iter().all(|g| g.subdiv == Subdiv::Triplet));
+}
+
+#[test]
+fn groups_split_where_the_eye_splits_them() {
+    let c = drill_chart("m", 120.0, bars_to_notes(&["D-K-DDK-K---DDDD"], 120.0, 0.0));
+    let g: Vec<(String, Subdiv)> = groups(&c).iter().map(|g| (g.colors(&c.notes), g.subdiv)).collect();
+    assert_eq!(g, [("DK".into(), Subdiv::Eighth), ("DDK".into(), Subdiv::Sixteenth), ("K".into(), Subdiv::Beat), ("DDDD".into(), Subdiv::Sixteenth)]);
+    // The same music written at double tempo reads the same.
+    let mut d = c.clone();
+    d.timing[0].beat_len /= 2.0;
+    assert_eq!(groups(&d).iter().map(|g| g.subdiv).collect::<Vec<_>>(), groups(&c).iter().map(|g| g.subdiv).collect::<Vec<_>>());
+}
+
+#[test]
+fn offbeat_groups_are_marked_as_crossing() {
+    let c = drill_chart("x", 100.0, bars_to_notes(&["--DDD-----------", "DDD-------------"], 100.0, 0.0));
+    let g = groups(&c);
+    assert!(g[0].crosses_beat() && !g[1].crosses_beat());
+}
+
+#[test]
+fn sticking_styles() {
+    let c = drill_chart("s", 100.0, bars_to_notes(&["DDK-DDK-D-------"], 100.0, 0.0));
+    let g = groups(&c);
+    let t = |s, l| sticking(&c, &g, s, l).iter().map(|h| h.letter()).collect::<String>();
+    assert_eq!(t(Sticking::LeadReset, Hand::R), "RLRRLRR");
+    assert_eq!(t(Sticking::Alternate, Hand::R), "RLRLRLR");
+    assert_eq!(t(Sticking::LeadReset, Hand::L), "LRLLRLL");
+}
+
+// ---- simplification --------------------------------------------------------------------------
+
+#[test]
+fn simplification_only_removes_notes() {
+    let src = busy();
+    for rhythm in Rhythm::ALL {
+        for thin in [0, 2, 4, 7] {
+            let c = simplify(&src, &Recipe { rhythm, thin, ..Default::default() });
+            assert!(c.notes.iter().all(|n| src.notes.iter().any(|m| m.time == n.time && m.kind == n.kind)), "{rhythm:?}: a note moved");
+            assert_eq!(c.timing, src.timing);
+        }
+    }
+}
+
+#[test]
+fn each_rhythm_level_keeps_its_promise() {
+    let src = busy();
+    let make = |rhythm| simplify(&src, &Recipe { rhythm, gradual: false, ..Default::default() });
+    let beat = 500.0;
+    let gap = |c: &Chart| c.notes.windows(2).map(|w| w[1].time - w[0].time).fold(f64::MAX, f64::min);
+    assert!(gap(&make(Rhythm::Beats)) >= beat * 0.9);
+    assert!(gap(&make(Rhythm::Eighths)) >= beat * 0.45);
+    assert_eq!(stats(&make(Rhythm::Bursts3)).longest_burst, 3);
+    assert!(stats(&make(Rhythm::Bursts3)).bursts[0] > 10);
+    assert!(stats(&make(Rhythm::Bursts5)).longest_burst <= 5);
+    assert_eq!(make(Rhythm::Original).notes, src.notes);
+    let s: Vec<f64> = [Rhythm::Beats, Rhythm::Eighths, Rhythm::Original].map(|r| difficulty::chart_stars(&make(r))).to_vec();
+    assert!(s[0] < s[1] && s[1] < s[2], "{s:?}");
+}
+
+#[test]
+fn downbeats_and_repeated_phrases_survive() {
+    let src = busy();
+    let c = simplify(&src, &Recipe { rhythm: Rhythm::Beats, ..Default::default() });
+    for n in src.notes.iter().filter(|n| (n.time / 2000.0).fract() == 0.0) {
+        assert!(c.notes.iter().any(|m| m.time == n.time), "downbeat at {} was lost", n.time);
+    }
+    // The source repeats every four bars, and so must the result.
+    let part = |k: f64| -> Vec<i64> { c.notes.iter().filter(|n| n.time >= k * 8000.0 && n.time < (k + 1.0) * 8000.0).map(|n| (n.time - k * 8000.0) as i64).collect() };
+    assert_eq!(part(1.0), part(2.0));
+}
+
+#[test]
+fn bursts_can_be_introduced_gradually() {
+    let c = simplify(&busy(), &Recipe { rhythm: Rhythm::Bursts3, gradual: true, ..Default::default() });
+    let g: Vec<f64> = groups(&c).iter().filter(|g| g.is_burst()).map(|g| c.notes[g.start].time).collect();
+    let half = c.last_time() / 2.0;
+    let (early, late) = (g.iter().filter(|t| **t < half).count(), g.iter().filter(|t| **t >= half).count());
+    assert!(late > early && c.notes[0].time < g[0], "{early} early, {late} late");
+}
+
+#[test]
+fn single_note_modes_change_colour_only() {
+    let src = busy();
+    for (m, k) in [(Colors::AllDon, Kind::Don), (Colors::AllKa, Kind::Ka)] {
+        let mut c = src.clone();
+        recolor(&mut c, m);
+        assert!(c.notes.iter().all(|n| n.kind == k));
+        assert_eq!(c.notes.iter().map(|n| n.time).collect::<Vec<_>>(), src.notes.iter().map(|n| n.time).collect::<Vec<_>>());
+    }
+    let mut c = src.clone();
+    recolor(&mut c, Colors::Runs);
+    let changes: Vec<f64> = c.notes.windows(2).filter(|w| w[0].kind != w[1].kind).map(|w| w[1].time).collect();
+    assert_eq!(changes.len(), 15);
+    assert!(changes.iter().all(|t| (t / 4000.0).fract() < 0.01), "switches only between two-bar phrases");
+    let mut c = src.clone();
+    recolor(&mut c, Colors::PerGroup);
+    assert!(groups(&c).iter().all(|g| { let s = g.colors(&c.notes); s.chars().all(|x| x == s.chars().next().unwrap()) }));
+    let mut c = src;
+    recolor(&mut c, Colors::OneSwitch);
+    assert!(groups(&c).iter().all(|g| taikowanko::pattern::color_changes(&c.notes[g.start..g.start + g.len]) <= 1));
+}
+
+#[test]
+fn validation_reports_real_problems() {
+    assert!(validate(&busy(), Some(70_000.0)).is_empty(), "{:?}", validate(&busy(), Some(70_000.0)));
+    let mut c = busy();
+    c.notes.insert(5, Note { time: c.notes[4].time + 20.0, kind: Kind::Don, big: false });
+    let v = validate(&c, Some(30_000.0)).join(" ");
+    assert!(v.contains("overlap") && v.contains("past the end"), "{v}");
+}
+
+// ---- judging ---------------------------------------------------------------------------------
+
+fn line(times: &[(f64, Kind)]) -> Vec<Note> {
+    times.iter().map(|(t, k)| Note { time: *t, kind: *k, big: false }).collect()
+}
+const W: Windows = Windows { great: 40.0, ok: 90.0, miss: 110.0 };
+
+#[test]
+fn hit_windows_follow_osu() {
+    let w = |od| { let w = Windows::from_od(od); (w.great, w.ok, w.miss) };
+    assert_eq!(w(0.0), (50.0, 120.0, 135.0));
+    assert_eq!(w(5.0), (35.0, 80.0, 95.0));
+    assert_eq!(w(10.0), (20.0, 50.0, 70.0));
+    assert_eq!(w(3.0), (41.0, 96.0, 111.0));
+}
+
+#[test]
+fn verdicts_and_accuracy() {
+    let mut j = Judge::new(line(&[(1000.0, Kind::Don), (2000.0, Kind::Ka), (3000.0, Kind::Don), (4000.0, Kind::Don), (5000.0, Kind::Don)]), W, Matching::Osu);
+    for (t, z) in [(985.0, Zone::LeftDon), (2060.0, Zone::RightKa), (3010.0, Zone::RightKa), (3895.0, Zone::LeftDon)] {
+        j.press(Press { time: t, zone: z });
+    }
+    j.finish();
+    let v: Vec<Verdict> = j.results.iter().map(|r| r.unwrap().verdict).collect();
+    assert_eq!(v, [Verdict::Great, Verdict::Ok, Verdict::WrongColor, Verdict::BadTiming, Verdict::Missed]);
+    assert!((j.accuracy() - 0.3).abs() < 1e-9);
+    assert_eq!(j.max_combo(), 2);
+}
+
+#[test]
+fn early_strikes_far_from_any_note_are_strays() {
+    let mut j = Judge::new(line(&[(1000.0, Kind::Don)]), W, Matching::Osu);
+    assert_eq!(j.press(Press { time: 700.0, zone: Zone::LeftDon }), Outcome::Stray);
+    assert!(matches!(j.press(Press { time: 1000.0, zone: Zone::LeftDon }), Outcome::Note(0, r) if r.verdict == Verdict::Great));
+}
+
+#[test]
+fn a_skipped_note_does_not_poison_the_rest_of_a_burst() {
+    let n = line(&[(1000.0, Kind::Don), (1110.0, Kind::Don), (1220.0, Kind::Ka)]);
+    let play = |m| {
+        let mut j = Judge::new(n.clone(), Windows { great: 41.0, ok: 116.0, miss: 125.0 }, m);
+        j.press(Press { time: 1112.0, zone: Zone::RightDon });
+        j.press(Press { time: 1223.0, zone: Zone::RightKa });
+        j.finish();
+        j.results.iter().map(|r| r.unwrap().verdict).collect::<Vec<_>>()
+    };
+    assert_eq!(play(Matching::Nearest), [Verdict::Missed, Verdict::Great, Verdict::Great]);
+    assert_ne!(play(Matching::Osu), play(Matching::Nearest));
+}
+
+#[test]
+fn large_notes_accept_one_or_two_hands() {
+    let mut n = line(&[(1000.0, Kind::Don), (1200.0, Kind::Don)]);
+    n[0].big = true;
+    let mut j = Judge::new(n, W, Matching::Nearest);
+    assert!(matches!(j.press(Press { time: 1000.0, zone: Zone::LeftDon }), Outcome::Note(0, _)));
+    assert_eq!(j.press(Press { time: 1012.0, zone: Zone::RightDon }), Outcome::StrongBonus(0));
+    assert!(matches!(j.press(Press { time: 1200.0, zone: Zone::RightDon }), Outcome::Note(1, _)));
+    assert!(j.strays.is_empty() && j.results[0].unwrap().strong);
+}
+
+#[test]
+fn bindings_map_the_drum_to_zones() {
+    use taikowanko::settings::{Bind, Settings};
+    let mut s = Settings::default();
+    let z = |s: &Settings, k| s.zone_of(Bind::Key(k));
+    assert_eq!([7, 9, 13, 14].map(|k| z(&s, k).unwrap()), Zone::ALL);
+    assert_eq!(z(&s, 4), None);
+    s.zones[2] = vec![Bind::Joy(3)];
+    assert_eq!((s.zone_of(Bind::Joy(3)), z(&s, 13)), (Some(Zone::RightDon), None));
+    let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back, s);
+    // Settings from an older version fill in new fields.
+    let old: Settings = serde_json::from_str("{\"audio_offset\": 61.0}").unwrap();
+    assert_eq!((old.audio_offset, old.buffer), (61.0, 256));
+}
+
+// ---- sections and coaching -------------------------------------------------------------------
+
+#[test]
+fn sections_are_cut_on_barlines_without_moving_notes() {
+    let c = busy();
+    let s = c.section(4000.0, 8000.0);
+    assert!(s.notes.iter().all(|n| n.time >= 4000.0 && n.time < 8000.0));
+    assert_eq!(s.notes.len(), c.notes.iter().filter(|n| n.time >= 4000.0 && n.time < 8000.0).count());
+    assert_eq!(s.notes[0].time, 4000.0);
+    let spots = hard_spots(&c, &Level::default(), 3);
+    assert!(!spots.is_empty() && spots.iter().all(|h| (h.start / 2000.0).fract() == 0.0 && !h.reasons.is_empty()));
+    for w in spots.windows(2) {
+        assert!(w[0].end <= w[1].start + 1.0, "spots must not overlap");
+    }
+}
+
+/// Run a scripted player over a chart and collect hits.
+fn perform(c: &Chart, f: impl Fn(usize, &Note, &str, usize) -> Option<(f64, bool)>) -> (Vec<Hit>, Judge) {
+    let mut j = Judge::new(c.notes.clone(), Windows::from_od(3.0), Matching::Nearest);
+    for g in groups(c) {
+        let col = g.colors(&c.notes);
+        for p in 0..g.len {
+            let n = &c.notes[g.start + p];
+            if let Some((d, right)) = f(g.start + p, n, &col, p) {
+                let k = if right { n.kind } else { n.kind.flip() };
+                j.press(Press { time: n.time + d, zone: if k == Kind::Don { Zone::RightDon } else { Zone::RightKa } });
+            }
+        }
+    }
+    j.finish();
+    (coach::hits(c, &j, 1.0), j)
+}
+
+fn mixed_bursts() -> Chart {
+    let b = ["DDK-----KDK-----", "DKD-----KKD-----", "KDK-----DDK-----", "KDD-----DKK-----"];
+    let t: Vec<&str> = b.iter().copied().cycle().take(48).collect();
+    drill_chart("mix", 100.0, bars_to_notes(&t, 100.0, 0.0))
+}
+
+fn wobble(i: usize) -> f64 {
+    [3.0, -5.0, 1.0, 6.0, -2.0, -4.0, 2.0][i % 7]
+}
+
+#[test]
+fn coach_finds_a_rushed_third_note() {
+    let (h, _) = perform(&mixed_bursts(), |i, _, _, p| Some((wobble(i) - if p == 2 { 24.0 } else { 0.0 }, true)));
+    let t = coach::insights(&h);
+    assert!(t.iter().any(|i| i.text == "You rush the third note of three-note bursts."), "{t:#?}");
+}
+
+#[test]
+fn coach_singles_out_a_weak_pattern_and_offers_a_drill() {
+    let (h, _) = perform(&mixed_bursts(), |i, _, c, p| Some((wobble(i), !(c == "KDK" && p > 0 && i % 3 != 0))));
+    let t = coach::insights(&h);
+    let k = t.iter().find(|i| i.drill.is_some()).expect("a pattern insight");
+    assert!(k.text.contains("KDK") && !k.text.contains("Early sign"), "{k:?}");
+    assert_eq!(k.drill.as_ref().unwrap().0, "KDK");
+}
+
+#[test]
+fn coach_stays_silent_without_evidence() {
+    let (h, _) = perform(&mixed_bursts(), |i, _, _, _| Some((wobble(i), true)));
+    assert!(coach::insights(&h).iter().all(|i| i.tone != coach::Tone::Work));
+    let few = &h[..15];
+    assert!(coach::insights(few).is_empty(), "15 notes prove nothing");
+    // Three failed groups out of three must not become a verdict on the pattern.
+    let c = drill_chart("s", 100.0, bars_to_notes(&["KDK-----DDK-----", "KDK-----DDD-----", "KDK-----KKK-----", "D---D---D---D---"], 100.0, 0.0));
+    let (h, _) = perform(&c, |i, _, c, _| Some((wobble(i), c != "KDK")));
+    assert!(coach::insights(&h).iter().all(|i| i.drill.is_none()));
+}
+
+#[test]
+fn coach_separates_reading_loss_from_wrong_colours() {
+    let (lost, _) = perform(&busy(), |i, _, _, _| (i % 5 != 0).then_some((wobble(i), true)));
+    assert!(coach::insights(&lost).iter().any(|i| i.text.contains("never swung")));
+    let (wrong, _) = perform(&busy(), |i, _, _, _| Some((wobble(i), i % 5 != 0)));
+    assert!(coach::insights(&wrong).iter().any(|i| i.text.contains("wrong zone")));
+}
+
+#[test]
+fn sessions_are_stored_and_simulated_ones_kept_apart() {
+    let mut db = Db::memory().unwrap();
+    let c = busy();
+    let (h, j) = perform(&c, |i, _, _, _| (i % 9 != 0).then_some((wobble(i), true)));
+    let s = coach::summarize(&h, &j);
+    assert_eq!(s.notes, c.notes.len());
+    assert_eq!(s.great + s.ok + s.wrong + s.bad + s.missed, s.notes);
+    for simulated in [false, true] {
+        coach::save(&mut db, &NewSession { chart_key: "k", title: "t", activity: "Song", speed: 1.0, config: Default::default(), summary: s.clone(), stars: 2.0, started: 5, hits: &h, simulated }).unwrap();
+    }
+    let v = coach::sessions(&db, 10).unwrap();
+    assert_eq!(v.len(), 1);
+    assert_eq!(coach::session_hits(&db, v[0].id).unwrap(), h);
+    let l = coach::estimate_level(&db);
+    assert!(l.stars > 1.5 && l.stars < 2.1, "{l:?}");
+}
+
+#[test]
+fn assessment_is_short_and_covers_everything() {
+    let (c, parts) = assessment(92.0, Hand::R);
+    assert!(c.last_time() < 170_000.0);
+    assert_eq!(parts.len(), 12);
+    assert!(parts.iter().all(|p| !c.note_range(p.start, p.end).is_empty()));
+    assert_eq!(parts.iter().filter(|p| p.lead.is_some()).count(), 2);
+    let g = groups(&c);
+    let five = g.iter().filter(|g| g.len == 5 && g.is_burst()).count();
+    assert_eq!(five, 3);
+}
+
+// ---- library ---------------------------------------------------------------------------------
+
+struct Tmp(std::path::PathBuf);
+impl Tmp {
+    fn new(n: &str) -> Tmp {
+        let p = std::env::temp_dir().join(format!("taikowanko-test-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&p).unwrap();
+        Tmp(p)
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_set(dir: &std::path::Path, name: &str, c: &Chart) {
+    let d = dir.join(name);
+    std::fs::create_dir_all(&d).unwrap();
+    let mut c = c.clone();
+    c.meta.audio = "Audio.MP3".into();
+    c.meta.title = name.into();
+    std::fs::write(d.join("x.osu"), c.to_osu()).unwrap();
+    std::fs::write(d.join("audio.mp3"), b"ID3 not really audio").unwrap();
+}
+
+#[test]
+fn indexing_is_incremental_and_survives_missing_storage() {
+    let t = Tmp::new("index");
+    let songs = t.0.join("Songs");
+    write_set(&songs, "one", &busy());
+    write_set(&songs, "二", &mixed_bursts());
+    std::fs::create_dir_all(songs.join("broken")).unwrap();
+    std::fs::write(songs.join("broken/b.osu"), b"osu file format v14\n[HitObjects]\n\0\0garbage").unwrap();
+    let mut db = Db::memory().unwrap();
+    let src = vec![Source { kind: SourceKind::Stable, path: songs.clone(), enabled: true }];
+    let r = library::index(&mut db, &src, &Progress::default()).unwrap();
+    assert_eq!((r.added, r.unsupported), (2, 1), "{r:?}");
+    let e = library::entries(&db, "ORDER BY key").unwrap();
+    assert!(e.iter().all(|e| e.audio.as_ref().is_some_and(Ref::exists)), "audio names match regardless of case");
+    let r = library::index(&mut db, &src, &Progress::default()).unwrap();
+    assert_eq!((r.added, r.unchanged), (0, 2));
+    // Unplugged drive: report it, keep what is known.
+    std::fs::rename(&songs, t.0.join("away")).unwrap();
+    let r = library::index(&mut db, &src, &Progress::default()).unwrap();
+    assert!(r.errors[0].contains("not available") && r.removed == 0);
+    assert_eq!(library::entries(&db, "").unwrap().len(), 2);
+    std::fs::rename(t.0.join("away"), &songs).unwrap();
+    std::fs::remove_dir_all(songs.join("one")).unwrap();
+    assert_eq!(library::index(&mut db, &src, &Progress::default()).unwrap().removed, 1);
+}
+
+#[test]
+fn exported_osz_is_complete_and_readable() {
+    let t = Tmp::new("export");
+    write_set(&t.0, "a: song?", &busy());
+    let mut db = Db::memory().unwrap();
+    let src = vec![Source { kind: SourceKind::Folder, path: t.0.clone(), enabled: true }];
+    library::index(&mut db, &src, &Progress::default()).unwrap();
+    let e = library::entries(&db, "").unwrap().pop().unwrap();
+    let out = taikowanko::export::osz(&e, &t.0.join("out")).unwrap();
+    // The archive can be indexed again like any other source.
+    let mut db2 = Db::memory().unwrap();
+    library::index(&mut db2, &[Source { kind: SourceKind::Folder, path: out, enabled: true }], &Progress::default()).unwrap();
+    let b = library::entries(&db2, "").unwrap().pop().unwrap();
+    assert_eq!(b.load().unwrap().notes, e.load().unwrap().notes);
+    assert_eq!(b.audio.unwrap().read().unwrap(), b"ID3 not really audio");
+    assert!((b.stars - e.stars).abs() < 1e-9);
+}
+
+#[test]
+fn unreadable_realm_and_replay_files_are_refused() {
+    assert!(taikowanko::realm::Realm::from_bytes(vec![0; 64]).is_err());
+    let mut fake = vec![0u8; 4096];
+    fake[16..20].copy_from_slice(b"T-DB");
+    (fake[20], fake[21]) = (24, 24);
+    fake[0] = 40;
+    assert!(taikowanko::realm::Realm::from_bytes(fake).and_then(|r| taikowanko::realm::read_lazer(&r)).is_err());
+    assert!(taikowanko::osr::parse(&[1, 2, 3]).is_err());
+}

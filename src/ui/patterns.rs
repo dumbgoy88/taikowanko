@@ -164,7 +164,7 @@ fn detail(app: &mut App, ui: &mut Ui) {
                 (s.demo, s.repeats) = (true, 2);
                 app.start(s, Purpose::Free);
             }
-            if colors.len() == 3 && button(ui, "Mix with others", Btn::Plain).on_hover_text("Random three-note bursts.").clicked() {
+            if p.category == Category::Three && button(ui, "Mix with others", Btn::Plain).on_hover_text("Random three-note bursts.").clicked() {
                 let s = plan::reading_spec(app.now, app.patterns.bpm, 10);
                 app.start(s, Purpose::Free);
             }

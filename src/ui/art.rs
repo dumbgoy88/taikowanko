@@ -25,7 +25,9 @@ pub fn drum(p: &Painter, c: Pos2, r: f32, lit: [f32; 4], labels: bool) {
         let (r0, r1) = if ka { (r * 0.70, r * 1.0) } else { (0.0, r * 0.66) };
         half_ring(p, c, r0, r1, z.side() == Hand::L, col);
     }
-    p.circle_stroke(c, r * 0.68, Stroke::new(r * 0.03, NIGHT));
+    // Strokes also hide the unsmoothed edges of the filled halves.
+    p.circle_stroke(c, r * 0.68, Stroke::new((r * 0.045).max(2.0), NIGHT));
+    p.circle_stroke(c, r * 1.0, Stroke::new(2.0, NIGHT));
     p.vline(c.x, (c.y - r)..=(c.y + r), Stroke::new((r * 0.014).max(1.0), NIGHT.gamma_multiply(0.35)));
     // Tacks around the rim
     for i in 0..24 {
@@ -224,12 +226,9 @@ pub fn posture(p: &Painter, rect: Rect, sit: bool, height: f32, reach: f32, tens
     p.circle(wrist + sd * u * 0.12, u * 0.33, SKIN, Stroke::new(1.5, SKIN_L));
     // Neck and head
     limb(p, shoulder + vec2(u * 0.05, -u * 0.4), head + vec2(-u * 0.05, u * 0.5), u * 0.45, u * 0.45, SKIN, SKIN_L);
-    p.circle(head, u * 0.78, SKIN, Stroke::new(1.6, SKIN_L));
-    p.add(Shape::convex_polygon(
-        vec![head + vec2(-0.80, 0.10) * u, head + vec2(-0.72, -0.50) * u, head + vec2(-0.30, -0.84) * u, head + vec2(0.30, -0.80) * u, head + vec2(0.62, -0.42) * u, head + vec2(0.0, -0.28) * u],
-        INK,
-        Stroke::NONE,
-    ));
+    // Hair first, a little larger and set back, then the face over it.
+    p.circle_filled(head + vec2(-0.13, -0.13) * u, u * 0.84, INK);
+    p.circle(head + vec2(0.13, 0.14) * u, u * 0.62, SKIN, Stroke::new(1.4, SKIN_L));
     p.circle_filled(head + vec2(0.42, -0.02) * u, u * 0.07, INK);
 }
 

@@ -147,7 +147,7 @@ fn library_view(app: &mut App, ui: &mut Ui) {
                         p.rect_filled(r, 0.0, if on { PINK } else if resp.hovered() { PAPER } else if i % 2 == 0 { CARD } else { Color32::from_rgb(0xFB, 0xF4, 0xE4) });
                         let c = Rect::from_min_size(r.min + vec2(4.0, 9.0), vec2(54.0, 24.0));
                         p.rect_filled(c, 0.0, star_color(e.stars));
-                        p.text(c.center(), Align2::CENTER_CENTER, format!("★{:.2}", e.stars), px(14.0), NIGHT);
+                        p.text(c.center(), Align2::CENTER_CENTER, format!("★{:.2}", e.stars), bold(12.5), NIGHT);
                         let a = if e.excluded { 0.5 } else { 1.0 };
                         p.text(r.left_top() + vec2(66.0, 3.0), Align2::LEFT_TOP, e.meta.display_title(), body(14.5), INK.gamma_multiply(a));
                         let b: usize = e.stats.bursts.iter().sum();

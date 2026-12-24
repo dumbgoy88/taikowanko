@@ -173,6 +173,7 @@ impl App {
             db,
         };
         app.load_sprites(ctx);
+        app.load_tiles(ctx);
         app.refresh();
         app.start_index();
         app
@@ -187,6 +188,11 @@ impl App {
             "confused_wag", "encouraging", "encouraging_wag", "sleepy", "sleepy_wag", "celebrating", "celebrating_wag", "drum_ready",
             "drum_r", "drum_l"
         );
+    }
+
+    fn load_tiles(&mut self, ctx: &Context) {
+        let o = TextureOptions { wrap_mode: TextureWrapMode::Repeat, ..TextureOptions::LINEAR };
+        self.tex.insert("hemp".into(), ctx.load_texture("hemp", theme::hemp_tile(), o));
     }
 
     fn sprite_bytes(&mut self, ctx: &Context, name: &str, b: &[u8]) {
@@ -236,7 +242,7 @@ impl App {
     }
 
     pub fn save_settings(&mut self) {
-        if self.st != self.saved {
+        if self.st != self.saved && !self.simulated {
             if let Err(e) = self.db.set("settings", &self.st) {
                 self.say(format!("Settings could not be saved: {e:#}"));
             }
@@ -512,7 +518,9 @@ impl App {
         self.nav(ui);
         CentralPanel::default().frame(Frame::new().fill(PAPER)).show(ui, |ui| {
             let r = ui.max_rect();
-            hemp(ui.painter(), r, 46.0, SHADE.gamma_multiply(0.33));
+            if let Some(t) = self.tex.get("hemp") {
+                hemp(ui.painter(), r, t);
+            }
             let w = r.width().min(1220.0) - 40.0;
             let inner = Rect::from_min_max(pos2(r.center().x - w / 2.0, r.top() + 14.0), pos2(r.center().x + w / 2.0, r.bottom() - 10.0));
             let mut ui = ui.new_child(UiBuilder::new().max_rect(inner));

@@ -190,7 +190,7 @@ fn test_panel(app: &mut App, ui: &mut Ui) {
 }
 
 fn timeline(ui: &mut Ui, app: &App) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 98.0), Sense::hover());
     let p = ui.painter_at(r);
     p.rect_filled(r, 0.0, PAPER);
     let h = &app.controller.hits;
@@ -206,6 +206,7 @@ fn timeline(ui: &mut Ui, app: &App) {
         p.hline((r.left() + 62.0)..=r.right(), y, Stroke::new(1.0, SHADE));
         p.text(pos2(r.left() + 4.0, y), Align2::LEFT_CENTER, z.name(), body(11.5), MUTED);
     }
+    let mut free = f32::MAX;
     for (i, e) in h.iter().enumerate().rev().take(120) {
         let x = r.right() - 6.0 - (t1.saturating_sub(e.ts) as f64 / 3e9) as f32 * (r.width() - 70.0);
         if x < r.left() + 62.0 {
@@ -218,8 +219,9 @@ fn timeline(ui: &mut Ui, app: &App) {
         }
         if i > 0 {
             let g = e.ts.saturating_sub(h[i - 1].ts) as f64 / 1e6;
-            if g < 700.0 && g > 60.0 {
-                p.text(pos2(x - 2.0, r.bottom()), Align2::RIGHT_BOTTOM, format!("{g:.0}"), body(10.5), MUTED);
+            if g < 700.0 && x < free {
+                p.text(pos2(x, r.bottom()), Align2::RIGHT_BOTTOM, format!("{g:.0}"), body(11.0), MUTED);
+                free = x - 24.0;
             }
         }
     }
@@ -262,7 +264,7 @@ fn cal_panel(app: &mut App, ui: &mut Ui) {
         ui.label(small("Do the sound first. Your output currently adds its own delay, and TVs over HDMI can add a lot."));
         ui.horizontal(|ui| {
             for (k, n) in [(Cal::Audio, "Sound"), (Cal::Visual, "Picture")] {
-                if button(ui, n, if app.st.calibrated { Btn::Plain } else { Btn::Primary }).clicked() {
+                if button(ui, n, if app.st.calibrated || k == Cal::Visual { Btn::Plain } else { Btn::Primary }).clicked() {
                     start_cal(app, k);
                 }
             }

@@ -128,7 +128,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             let (r, _) = ui.allocate_exact_size(vec2(48.0, 20.0), Sense::hover());
                             ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, format!("{:.0}%", s.summary.accuracy * 100.0), px(16.0), if s.summary.accuracy > 0.9 { GREEN } else { INK });
                             let sp = if s.speed < 0.99 { format!("  ×{:.2}", s.speed) } else { String::new() };
-                            if ui.add_sized(vec2(ui.available_width() - 180.0, 20.0), Button::new(format!("{}{sp}", s.title)).frame(false).truncate()).clicked() && crate::library::entry(&app.db, &s.chart_key).is_some() {
+                            let w = ui.available_width() - 190.0;
+                            let (q, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
+                            let g = ui.painter().layout_no_wrap(format!("{}{sp}", s.title), body(14.5), INK);
+                            ui.painter().with_clip_rect(q).galley(pos2(q.left(), q.center().y - g.size().y / 2.0), g, INK);
+                            if resp.hovered() {
+                                ui.painter().hline(q.x_range(), q.bottom(), Stroke::new(1.0, SHADE));
+                            }
+                            if resp.clicked() && crate::library::entry(&app.db, &s.chart_key).is_some() {
                                 app.charts.open(&s.chart_key);
                                 app.tab = Tab::Charts;
                             }

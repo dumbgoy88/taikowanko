@@ -87,7 +87,10 @@ fn preview(app: &App, ui: &mut Ui) {
     let t = if app.st.reduced_motion { 600.0 } else { (app.now as f64 / 1e6).rem_euclid(9600.0) };
     let v = super::play::LaneView { chart: &c, groups: &gs, hands: &h, recovery: &rec, results: None, now: t, speed: 1.0, overlays: app.st.overlays_now(), effects: &[], tick: app.now, slipped: false };
     let lane = Rect::from_min_size(r.min + vec2(0.0, 4.0), vec2(r.width(), app.st.lane_height));
-    super::play::draw_lane(&ui.painter_at(r), lane, &app.st, &v);
+    // Same pixels per second as the full-width lane, so spacing here is what you will get.
+    let mut st = app.st.clone();
+    st.approach_ms *= ((r.width() - super::play::target_x(lane, &st) + lane.left()) / (ui.ctx().content_rect().width() * 0.83)) as f64;
+    super::play::draw_lane(&ui.painter_at(r), lane, &st, &v);
     if !app.st.reduced_motion {
         ui.ctx().request_repaint_after_secs(1.0 / 60.0);
     }

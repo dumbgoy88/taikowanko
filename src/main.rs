@@ -69,6 +69,7 @@ pub struct Gfx {
     _gl_context: sdl3::video::GLContext,
     pub painter: egui_glow::Painter,
     pub ctx: egui::Context,
+    mods: Modifiers,
 }
 
 impl Gfx {
@@ -95,20 +96,33 @@ impl Gfx {
             glow::Context::from_loader_function(|s| video.gl_get_proc_address(s).map(|p| p as *const std::ffi::c_void).unwrap_or(std::ptr::null()))
         };
         let painter = egui_glow::Painter::new(Arc::new(gl), "", None, false).map_err(|e| anyhow!("OpenGL: {e}"))?;
-        Ok(Gfx { window, _gl_context: gl_context, painter, ctx: egui::Context::default() })
+        Ok(Gfx { window, _gl_context: gl_context, painter, ctx: egui::Context::default(), mods: Modifiers::NONE })
+    }
+
+    /// Pixels per layout point: display scale times the player's size setting, reduced when the
+    /// window is too small to hold the layout (which needs about 1040x660 points).
+    fn scale(&self, app: &App) -> f32 {
+        let (w, h) = self.window.size_in_pixels();
+        let want = self.window.display_scale().max(0.5) * app.st.ui_scale;
+        want.min(w as f32 / 1040.0).min(h as f32 / 660.0).max(0.4)
     }
 
     /// One UI pass and draw. Returns how long egui is happy to wait before the next one.
     pub fn frame(&mut self, app: &mut App, mut events: Vec<E>, modifiers: Modifiers, capture: Option<&std::path::Path>) -> Duration {
         let (pw, ph) = self.window.size_in_pixels();
-        let ppp = (self.window.display_scale().max(0.5)) * app.st.ui_scale;
+        let ppp = self.scale(app);
         events.append(&mut app.nav_events);
+        if modifiers != self.mods {
+            // Only on change: egui repaints at once whenever a frame carried any event.
+            self.mods = modifiers;
+            events.insert(0, E::ModifiersChanged(modifiers));
+        }
         let now = sdl3_ticks_ns();
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(pw as f32, ph as f32) / ppp)),
             max_texture_side: Some(self.painter.max_texture_side()),
             time: Some(now as f64 / 1e9),
-            events: std::iter::once(E::ModifiersChanged(modifiers)).chain(events).collect(),
+            events,
             focused: true,
             viewports: std::iter::once((egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() })).collect(),
             ..Default::default()
@@ -154,6 +168,13 @@ fn gui() -> Result<()> {
     let engine = Engine::new(audio.as_ref(), buffer);
     let mut g = Gfx::new(&video, (1280, 820))?;
     let mut app = App::new(&g.ctx, db, engine);
+    if std::env::var("TAIKOWANKO_DEBUG").is_ok_and(|v| v == "demo") {
+        // Silent autoplay, used to measure frame pacing on a real display.
+        (app.simulated, app.st.hit_volume, app.st.tick_volume) = (true, 0.0, 0.0);
+        let mut s = taikowanko::plan::reading_spec(3, 90.0, 12);
+        s.demo = true;
+        app.start(s, taikowanko::ui::Purpose::Free);
+    }
     let mut pump = sdl.event_pump()?;
     let (mut events, mut mods) = (Vec::<E>::new(), Modifiers::NONE);
     let (mut text_on, mut fullscreen) = (false, false);
@@ -162,13 +183,21 @@ fn gui() -> Result<()> {
     // Drawing at twice the refresh rate keeps motion even without blocking on vsync.
     let play_ns = (1e9 / (refresh * if refresh < 100.0 { 2.0 } else { 1.0 })) as u64;
 
+    let debug = std::env::var_os("TAIKOWANKO_DEBUG").is_some();
+    if debug {
+        eprintln!("video {} at {:?} px, scale {}, {refresh:.0} Hz, audio {:?}", video.current_video_driver(), g.window.size_in_pixels(), g.window.display_scale(), audio.as_ref().map(|a| a.current_audio_driver()));
+    }
+    let mut gaps: Vec<f32> = Vec::new();
+    let mut last_frame = 0u64;
+    let (mut menu_frames, started) = (0u64, sdl3_ticks_ns());
+
     'main: loop {
         let now = sdl3_ticks_ns();
         let wait = next.saturating_sub(now).min(1_000_000_000);
         // Rounded down, so frames are never late by a scheduler tick.
         let mut first = if wait >= 1_000_000 { pump.wait_event_timeout(Duration::from_millis(wait / 1_000_000)) } else { pump.poll_event() };
         while let Some(ev) = first.take().or_else(|| pump.poll_event()) {
-            let ppp = g.window.display_scale().max(0.5) * app.st.ui_scale;
+            let ppp = g.scale(&app);
             let to_ui = |x: f32, y: f32, g: &Gfx| Pos2::new(x, y) * (g.window.pixel_density().max(0.1) / ppp);
             let mut redraw = true;
             match ev {
@@ -243,6 +272,13 @@ fn gui() -> Result<()> {
             let t = video.text_input();
             if text_on { t.start(&g.window) } else { t.stop(&g.window) }
         }
+        if debug && app.realtime() {
+            if last_frame > 0 {
+                gaps.push((now - last_frame) as f32 / 1e6);
+            }
+            last_frame = now;
+        }
+        menu_frames += !app.realtime() as u64;
         let delay = g.frame(&mut app, std::mem::take(&mut events), mods, None);
         next = if app.realtime() {
             // Advance on a fixed grid so the interval does not stretch by the draw time.
@@ -250,6 +286,14 @@ fn gui() -> Result<()> {
         } else {
             now + (delay.as_nanos().min(1_000_000_000) as u64).max((1e9 / refresh) as u64)
         };
+    }
+    if debug {
+        eprintln!("menu frames per second {:.1}", menu_frames as f64 / ((sdl3_ticks_ns() - started) as f64 / 1e9));
+    }
+    if gaps.len() > 10 {
+        gaps.sort_by(f32::total_cmp);
+        let q = |p: usize| gaps[(gaps.len() * p / 1000).min(gaps.len() - 1)];
+        eprintln!("play frames {}: median {:.2} ms, 99% {:.2} ms, 99.9% {:.2} ms", gaps.len(), q(500), q(990), q(999));
     }
     app.save_settings();
     Ok(())

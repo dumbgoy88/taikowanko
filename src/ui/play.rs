@@ -437,7 +437,8 @@ impl Play {
             if again { self.begin(engine, st) } else { self.pending_ask = Some(Ask::Leave) }
             return;
         }
-        if let Some((target, step)) = self.spec.ramp {
+        // A fixed number of passes is a promise about time; the ramp works inside it.
+        if let Some((target, step)) = self.spec.ramp.filter(|_| again) {
             let at_target = self.speed >= target - 0.001;
             if acc >= 0.9 {
                 self.slow_streak = 0;
@@ -621,7 +622,7 @@ impl Play {
             let r = Rect::from_center_size(pos2(tx.max(full.left() + 130.0), y + 44.0), vec2(200.0, 14.0));
             timing_meter(&p, r, &self.recent, now, self.judge.windows.great / self.speed, self.judge.windows.ok / self.speed);
         }
-        let below = lane.bottom() + 90.0;
+        let below = lane.bottom() + 112.0;
         if ov.notation {
             let r = Rect::from_min_size(pos2(full.left() + full.width() * 0.30, lane.bottom() + 46.0), vec2(full.width() * 0.44, 80.0));
             notation(&p, r, &self.chart, t);
@@ -642,14 +643,14 @@ impl Play {
             let hit = beat.rem_euclid(1.0) < 0.3 && !st.reduced_motion && self.running();
             let name = if !self.running() { "neutral" } else if self.streak_miss >= 4 { "encouraging" } else if !hit { "drum_ready" } else if (beat.floor() as i64).rem_euclid(2) == 0 { "drum_r" } else { "drum_l" };
             if let Some(tex) = sprite(name) {
-                let k = 1.5;
+                let k = ((full.bottom() - below) / 92.0).clamp(0.6, 1.5);
                 let r = Rect::from_min_size(pos2(full.right() - 100.0 * k - 16.0, full.bottom() - 92.0 * k - 6.0), vec2(100.0, 92.0) * k);
                 p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
         }
-        if !st.clean && !self.spec.demo {
+        if !st.clean && !self.spec.demo && full.bottom() - below > 62.0 {
             let good = self.judge.accuracy();
-            p.text(pos2(full.left() + 22.0, full.bottom() - 52.0), Align2::LEFT_BOTTOM, format!("{:.1}%", good * 100.0), px(24.0), INK);
+            p.text(pos2(full.left() + 22.0, full.bottom() - 52.0), Align2::LEFT_BOTTOM, format!("{:.1}%", good * 100.0), bold(24.0), INK);
             p.text(pos2(full.left() + 22.0, full.bottom() - 30.0), Align2::LEFT_BOTTOM, format!("{} in a row", self.judge.combo()), body(14.0), MUTED);
         }
         if self.loading() {
@@ -782,11 +783,11 @@ impl Play {
                             };
                             if st.mascot {
                                 if let Some(t) = sprite(mood) {
-                                    ui.add(Image::new((t.id(), vec2(150.0, 138.0))));
+                                    ui.add(Image::new((t.id(), vec2(100.0, 92.0) * if ui.available_width() > 330.0 { 1.5 } else { 1.0 })));
                                 }
                             }
                             ui.vertical(|ui| {
-                                ui.label(RichText::new(format!("{:.1}%", s.accuracy * 100.0)).font(px(40.0)).color(INK));
+                                ui.add(Label::new(RichText::new(format!("{:.1}%", s.accuracy * 100.0)).font(bold(38.0)).color(INK)).extend());
                                 ui.label(small(format!("best run: {} notes", s.max_combo)));
                             });
                         });

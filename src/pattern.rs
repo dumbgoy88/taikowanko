@@ -61,8 +61,9 @@ impl Subdiv {
     }
 }
 
-/// Charts are often timed at half or double the felt tempo. Folding the main BPM into one
-/// octave keeps "16th note" meaning the same physical thing across the library.
+/// Fast charts are often timed at double the felt tempo. Halving those keeps "16th note" meaning
+/// the same physical thing across the library. Slow tempos are left alone: a 60 BPM drill of 16ths
+/// is still 16ths.
 pub fn tempo_fold(bpm: f64) -> f64 {
     let mut f = 1.0;
     if !(1.0..5000.0).contains(&bpm) {
@@ -71,7 +72,7 @@ pub fn tempo_fold(bpm: f64) -> f64 {
     while bpm * f >= 215.0 {
         f /= 2.0;
     }
-    while bpm * f < 90.0 {
+    while bpm * f < 38.0 {
         f *= 2.0;
     }
     f
@@ -99,8 +100,9 @@ impl Group {
     pub fn is_burst(&self) -> bool {
         self.len >= 3 && self.subdiv.is_burst()
     }
+    /// Starts off the beat and lands on or runs past the next one.
     pub fn crosses_beat(&self) -> bool {
-        self.len > 1 && self.phase > 0.02 && self.phase + self.subdiv.beats() * (self.len - 1) as f64 > 1.02
+        self.len > 1 && self.phase > 0.02 && self.phase + self.subdiv.beats() * (self.len - 1) as f64 > 0.98
     }
 }
 

@@ -67,20 +67,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 });
                 ui.add_space(10.0);
                 panel(ui, "Practice sessions", |ui| {
-                    ui.horizontal(|ui| {
-                        for (l, name, what) in [
+                    ui.columns(3, |cols| {
+                        for (ui, (l, name, what)) in cols.iter_mut().zip([
                             (Length::Quick, "5 minutes", "Warm up, one pattern, one tricky passage."),
                             (Length::Standard, "15 minutes", "Adds technique, burst reading, a full song and something new."),
                             (Length::Extended, "30 minutes", "Adds recovery practice and a song just for fun."),
-                        ] {
-                            let w = (ui.available_width() / 3.0).min(260.0);
-                            ui.allocate_ui(vec2(w.max(180.0), 92.0), |ui| {
-                                ui.vertical(|ui| {
-                                    if sized_button(ui, name, Btn::Plain, 17.0, 150.0).clicked() {
-                                        app.start_plan(l);
-                                    }
-                                    ui.label(small(what));
-                                });
+                        ]) {
+                            // Columns justify by default, which stretches the words apart.
+                            ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                                if sized_button(ui, name, Btn::Plain, 17.0, 150.0).clicked() {
+                                    app.start_plan(l);
+                                }
+                                ui.label(small(what));
                             });
                         }
                     });
@@ -126,7 +124,9 @@ fn greeting(app: &App) -> (&'static str, String) {
     if app.sessions.iter().all(|s| s.activity == "osu! play") {
         let n = app.sessions.len();
         return if n > 0 {
-            ("excited", format!("I looked at your {n} osu! plays! Your timing is good. Let's find out where the notes go missing."))
+            let steady = app.sessions.iter().map(|s| s.summary.sd).sum::<f64>() / (n as f64) < 36.0;
+            let line = if steady { "Your timing is steady. Let's find out where the notes go missing." } else { "Let's see what is easy already and what isn't." };
+            ("excited", format!("I looked at your {n} osu! plays! {line}"))
         } else {
             ("excited", "Hi, I'm Wanko! Let's see what your hands already know.".into())
         };
