@@ -63,6 +63,13 @@ pub struct Summary {
     pub suspect_double: usize,
 }
 
+impl Summary {
+    /// Share of notes struck in time and in the right colour, however tightly.
+    pub fn hit_rate(&self) -> f64 {
+        (self.great + self.ok) as f64 / self.notes.max(1) as f64
+    }
+}
+
 /// Settings that matter when comparing sessions.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Config {
@@ -157,6 +164,11 @@ pub struct Insight {
     pub weight: f64,
     /// A colour pattern worth drilling because of this, with its real spacing in ms.
     pub drill: Option<(String, Subdiv, f64)>,
+}
+
+/// Part of a run of five or more that changes colour on the way.
+pub fn long_mixed(x: &Hit) -> bool {
+    x.group.len() >= 5 && x.group.contains('D') && x.group.contains('K')
 }
 
 fn rate(h: &[&Hit]) -> f64 {
@@ -307,6 +319,24 @@ pub fn insights(h: &[Hit]) -> Vec<Insight> {
         if zz.abs() > 2.4 && (rate(&don) - rate(&ka)).abs() > 0.05 {
             let (weak, strong) = if zz > 0.0 { ("rim (Ka)", "centre (Don)") } else { ("centre (Don)", "rim (Ka)") };
             add(Tone::Work, 1.8, format!("The {weak} is less reliable for you than the {strong}."), format!("Don {}, Ka {} ({} each, matched spacing)", pct(rate(&don)), pct(rate(&ka)), don.len()), None);
+        }
+    }
+
+    // Long runs that keep changing colour, against short groups at similar spacing.
+    let runs: Vec<&Hit> = h.iter().filter(|x| long_mixed(x)).collect();
+    let short: Vec<&Hit> = h.iter().filter(|x| x.group.len() <= 3 && x.prev_gap < 500.0).collect();
+    if runs.len() >= 40 && short.len() >= 40 && z(&runs, &short) < -2.6 && rate(&short) - rate(&runs) > 0.08 {
+        add(Tone::Work, 2.7, "Longer runs that change colour are where you come apart. Short groups are holding.".into(), format!("{} in runs of five or more ({}), {} in short groups ({})", pct(rate(&runs)), runs.len(), pct(rate(&short)), short.len()), None);
+    }
+
+    // One half of the drum doing nearly everything. This is about the drum: hands are not visible.
+    // Habits change, so only the latest few hundred count (sessions arrive newest first).
+    let struck: Vec<&Hit> = h.iter().filter(|x| x.zone.is_some()).take(600).collect();
+    if struck.len() >= 200 {
+        let right = struck.iter().filter(|x| x.zone.is_some_and(|z| z.side() == Hand::R)).count() as f64 / struck.len() as f64;
+        if !(0.2..=0.8).contains(&right) {
+            let (busy, idle, share) = if right > 0.5 { ("right", "left", right) } else { ("left", "right", 1.0 - right) };
+            add(Tone::Work, 2.4, format!("Nearly all your hits land on the {busy} half of the drum. If your {idle} hand is mostly resting, giving it a turn will make faster runs much easier."), format!("{} of your last {} hits", pct(share), struck.len()), None);
         }
     }
 
@@ -543,13 +573,14 @@ pub fn import_replays(db: &mut Db, lazer_root: &std::path::Path) -> Result<usize
 
 /// Working level after each rated full play, oldest first: (rating this play points to, level).
 ///
-/// 90% on a chart means its rating is the level. A clean run on something easy only proves a floor,
+/// Measured halfway between accuracy and notes hit: loose timing should cost something, but not hide
+/// that the chart was read correctly. 90% on a chart means its rating is the level. A clean run on something easy only proves a floor,
 /// and a rough run on something hard only a ceiling, so neither may pull the level the wrong way.
 pub fn level_history<'a>(newest_first: &'a [Session]) -> Vec<(f64, f64, &'a Session)> {
     let mut lv = Level::default().stars;
     let mut out = Vec::new();
     for s in newest_first.iter().rev().filter(|s| s.stars > 0.3 && s.speed > 0.95 && s.summary.notes >= 40 && !s.config.looped) {
-        let a = s.summary.accuracy;
+        let a = (s.summary.accuracy + s.summary.hit_rate()) / 2.0;
         let points_to = s.stars + ((a - 0.9) * 3.0).clamp(-0.9, 0.35);
         let floor_only = a >= 0.9 && points_to < lv;
         let ceiling_only = a < 0.75 && points_to > lv;
@@ -627,12 +658,14 @@ pub fn advise(db: &Db) -> Advice {
     // Otherwise the first exercise not yet passed.
     for t in &batch {
         let plays: Vec<&Session> = ss.iter().filter(|s| s.chart_key == t.key && s.counts()).collect();
-        let best = plays.iter().map(|s| s.summary.accuracy).fold(0.0, f64::max);
-        if best < t.info.pass {
+        let best = plays.iter().map(|s| crate::training::score(t.slot, &s.summary)).fold(0.0, f64::max);
+        let mark = crate::training::pass_mark(t.slot);
+        if best < mark {
             let why = if plays.is_empty() {
                 format!("Next step in your set: {}.", t.info.focus.to_lowercase())
             } else {
-                format!("Your best is {}; {} moves you on. Slowing the hard section down is allowed.", pct(best), pct(t.info.pass))
+                let what = if crate::training::passes_on_hits(t.slot) { "of the notes hit" } else { "accuracy" };
+                format!("Your best is {} {what}; {} moves you on. Slowing the hard section down is allowed.", pct(best), pct(mark))
             };
             return Advice { title: format!("Exercise {:02}: {}", t.slot, t.info.focus), why, action: Action::Training(t.key.clone()) };
         }

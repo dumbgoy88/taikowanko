@@ -853,6 +853,7 @@ impl Play {
                             }
                             ui.vertical(|ui| {
                                 ui.add(Label::new(RichText::new(format!("{:.1}%", s.accuracy * 100.0)).font(bold(38.0)).color(INK)).extend());
+                                ui.label(format!("{:.0}% of notes hit", s.hit_rate() * 100.0)).on_hover_text("Struck in time and in the right colour. The large figure also weighs how close each hit was.");
                                 ui.label(small(format!("best run: {} notes", s.max_combo)));
                             });
                         });

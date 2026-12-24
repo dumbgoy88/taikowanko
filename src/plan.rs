@@ -112,6 +112,14 @@ fn reps(colors: &str, subdiv: Subdiv, bpm: f64, secs: f64) -> usize {
     ((secs / step).round() as usize).clamp(8, 60)
 }
 
+/// 8th-note runs that grow from three notes to seven and switch colour in pairs, then singly.
+pub fn runs_spec(bpm: f64) -> PlaySpec {
+    let text = ["DDK-----", "DDKK----", "DDKKD---", "DDKKDDK-", "KKD-----", "KKDD----", "KKDDK---", "KKDDKKD-", "DDKKDDK-", "KKDDKKD-", "DKDDKDD-", "DKKDKKD-"];
+    let mut s = bars("Colour runs", bpm, &text, 72.0);
+    s.activity = "Run drill".into();
+    s
+}
+
 /// Unpredictable three-note bursts with room to breathe: trains recognition, not memory.
 pub fn reading_spec(seed: u64, bpm: f64, count: usize) -> PlaySpec {
     let mut r = Rng(seed | 1);
@@ -198,8 +206,10 @@ pub fn build(db: &Db, len: Length, seed: u64) -> Result<Plan> {
     let level = coach::estimate_level(db);
     let set = training::list(db)?;
     let sessions = coach::sessions(db, 80)?;
-    let passed = |k: &str, need: f64| sessions.iter().any(|s| s.chart_key == k && s.summary.accuracy >= need && s.counts());
-    let at = set.iter().position(|t| !passed(&t.key, t.info.pass)).unwrap_or(set.len().saturating_sub(1));
+    let passed = |t: &training::Exercise| sessions.iter().any(|s| s.chart_key == t.key && s.counts() && training::score(t.slot, &s.summary) >= training::pass_mark(t.slot));
+    let recent = coach::recent_hits(db, 12)?;
+    let notes = coach::insights(&recent);
+    let at = set.iter().position(|t| !passed(t)).unwrap_or(set.len().saturating_sub(1));
     let spec_of = |k: &str| library::entry(db, k).filter(|e| e.audio.as_ref().is_none_or(library::Ref::exists)).and_then(|e| entry_spec(&e).ok());
     let mut steps: Vec<Step> = Vec::new();
     let mut add = |title: &str, why: String, spec: PlaySpec, rest| steps.push(Step { title: title.into(), why, spec, rest_after: rest });
@@ -209,9 +219,24 @@ pub fn build(db: &Db, len: Length, seed: u64) -> Result<Plan> {
 
     if len != Quick {
         let with: Vec<_> = LESSONS.iter().filter(|l| l.practice.is_some()).collect();
-        let l = with[(seed / 86_400) as usize % with.len()];
+        // The lesson the evidence points to; otherwise a different one each day. Every third day is
+        // always from the rotation, so one weakness does not crowd out everything else.
+        let day = (seed / 86_400) as usize;
+        let wanted = notes.iter().find_map(|i| match &i.text {
+            t if t.contains("half of the drum") => Some("Alternating throughout"),
+            t if t.contains("Switching between") => Some("Moving between zones"),
+            _ => None,
+        });
+        let l = with.iter().find(|l| day % 3 != 0 && Some(l.title) == wanted).unwrap_or(&with[day % with.len()]);
         let p = l.practice.unwrap();
         add(&format!("Technique: {}", l.title), l.intro.into(), bars(p.label, p.bpm, p.bars, 60.0), false);
+    }
+
+    // Sound three-note bursts and shaky longer runs call for runs, not for more bursts.
+    let runs: Vec<&Hit> = recent.iter().filter(|x| coach::long_mixed(x)).collect();
+    let run_rate = runs.iter().filter(|x| x.verdict.good()).count() as f64 / runs.len().max(1) as f64;
+    if runs.len() >= 20 && run_rate < 0.85 {
+        add("Colour runs", format!("You hit {:.0}% in runs of five or more that change colour. These grow one pair at a time.", run_rate * 100.0), runs_spec(76.0), false);
     }
 
     let (c, sd, bpm, why) = next_pattern(db);
@@ -234,11 +259,13 @@ pub fn build(db: &Db, len: Length, seed: u64) -> Result<Plan> {
     }
     if len != Quick {
         let played: std::collections::HashSet<&str> = sessions.iter().map(|s| s.chart_key.as_str()).collect();
-        let near: Vec<_> = library::entries(db, "WHERE kind='native' AND excluded=0 AND audio_ref IS NOT NULL")?
+        let mut near: Vec<_> = library::entries(db, "WHERE kind='native' AND excluded=0 AND audio_ref IS NOT NULL ORDER BY stars")?
             .into_iter()
-            .filter(|e| (level.stars - 0.45..=level.stars + 0.05).contains(&e.stars) && !played.contains(e.key.as_str()) && e.stats.tempo_changes == 0)
+            .filter(|e| e.stars <= level.stars.max(1.3) + 0.05 && !played.contains(e.key.as_str()) && e.stats.tempo_changes == 0)
             .filter(|e| e.audio.as_ref().is_some_and(library::Ref::exists))
             .collect();
+        // Sorted by rating: the half closest to the player's level from below.
+        let near = near.split_off(near.len() / 2);
         if !near.is_empty() {
             let e = &near[Rng(seed | 1).below(near.len())];
             let mut s = opening(entry_spec(e)?, 75.0);
@@ -269,7 +296,7 @@ pub fn build(db: &Db, len: Length, seed: u64) -> Result<Plan> {
         let known = library::entries(db, "WHERE kind='native' AND excluded=0 AND audio_ref IS NOT NULL")?;
         let easy: Vec<_> = known
             .iter()
-            .filter(|e| (level.stars - 0.8..level.stars - 0.2).contains(&e.stars) && e.stats.length_ms > 100_000.0 && e.stats.length_ms < 240_000.0)
+            .filter(|e| e.stars < (level.stars - 0.2).max(1.4) && e.stats.length_ms > 100_000.0 && e.stats.length_ms < 240_000.0)
             .filter(|e| e.audio.as_ref().is_some_and(library::Ref::exists))
             .collect();
         if !easy.is_empty() {

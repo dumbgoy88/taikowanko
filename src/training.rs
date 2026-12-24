@@ -68,8 +68,8 @@ const SLOTS: [Slot; 6] = [
         mixed: 0.0,
         skill: "Looking ahead calmly and learning where the drum's zones are without checking.",
         approach: "Let the stick drop from the wrist and bounce back by itself. Rest your eyes a hand's width right of the target, not on it. Use whichever hand is comfortable.",
-        success: "95% with shoulders still relaxed at the end. If you glanced at the drum, play it once more.",
-        pass: 0.95,
+        success: "Nearly every note struck, with shoulders still relaxed at the end. If you glanced at the drum, play it once more.",
+        pass: 0.93,
     },
     Slot {
         focus: "Centre and rim transitions",
@@ -83,7 +83,7 @@ const SLOTS: [Slot; 6] = [
         skill: "Moving between Don and Ka without tensing up or reaching.",
         approach: "Keep both sticks hovering between centre and rim, so either zone is a small wrist turn away. For the rim, tip the hand outward; the arm barely moves.",
         success: "Fewer than 1 wrong colour in 25 notes. Wrong colours matter more than timing here.",
-        pass: 0.92,
+        pass: 0.93,
     },
     Slot {
         focus: "Three-note burst recognition",
@@ -142,6 +142,28 @@ const SLOTS: [Slot; 6] = [
         pass: 0.85,
     },
 ];
+
+/// The first four exercises are about seeing the note and choosing the zone, so they pass on notes
+/// hit in the right colour. Only the last two ask for tight timing as well. Always read from here and
+/// not from the stored exercise, so that existing sets follow the current rule.
+pub fn passes_on_hits(slot: usize) -> bool {
+    (1..=4).contains(&slot)
+}
+
+pub fn pass_mark(slot: usize) -> f64 {
+    SLOTS[slot.clamp(1, 6) - 1].pass
+}
+
+/// The figure an exercise is judged by.
+pub fn score(slot: usize, s: &crate::coach::Summary) -> f64 {
+    if passes_on_hits(slot) { s.hit_rate() } else { s.accuracy }
+}
+
+pub fn success_text(slot: usize) -> String {
+    let m = pass_mark(slot) * 100.0;
+    let rule = if passes_on_hits(slot) { format!("To pass: hit {m:.0}% of the notes in the right colour. A little early or late is fine here.") } else { format!("To pass: {m:.0}% accuracy, where an OK counts half.") };
+    format!("{} {rule}", SLOTS[slot.clamp(1, 6) - 1].success)
+}
 
 pub const SLOT_COUNT: usize = SLOTS.len();
 

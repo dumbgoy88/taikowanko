@@ -16,14 +16,14 @@ State on 23 December 2026: first usable release. All five phases are in place.
 | Practice set | six charts from the installed library, each inside its target range |
 | Generator | two 90 s charts from a local FLAC through the installed Mapperatorinator, plus a cancelled run |
 | Whole flow | assessment, song, loop and results played by a scripted player through the real input path |
-| Tests | 55 automated tests on synthetic data |
+| Tests | 57 automated tests on synthetic data |
 | Independent review | Codex reviewed timing, judging, statistics and file handling; all 20 findings were confirmed and fixed |
 
 ## Not verified
 
-- **Nobody has hit the real drum yet.** It is detected, and its bindings match osu!'s, but every input
-  so far was simulated. Zones, double triggers and feel need you.
-- Calibration has only been exercised by its unit test.
+- The real drum works: 551 hits over three sessions on 23 December, all four zones, no suspected
+  double triggers. Hard hits and fast rolls on the Controller page are still worth a look.
+- Calibration has not been run with real taps. Average timing was within 13 ms without it.
 - osu!stable, Flatpak and Wine locations follow known layouts, but only lazer exists on this machine.
 - Game-pad modes of the drum (Switch, Xbox) are supported in code and untested.
 - Whether the lessons and exercises actually help. That is what the next weeks are for.

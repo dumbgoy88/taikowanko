@@ -88,10 +88,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(w * 0.55);
-                        panel(ui, "Current focus", |ui| match app.insights.iter().find(|i| i.tone == crate::coach::Tone::Work) {
+                        panel(ui, "Current focus", |ui| match app.insights.iter().find(|i| i.tone == crate::coach::Tone::Work).cloned() {
                             Some(i) => {
                                 ui.label(RichText::new(&i.text).font(body(16.0)));
                                 ui.label(small(&i.evidence));
+                                if i.text.contains("half of the drum") && button(ui, "Lesson: alternating", Btn::Plain).clicked() {
+                                    app.technique.open("Alternating throughout");
+                                    app.tab = Tab::Technique;
+                                }
+                                if i.text.contains("runs that change") && button(ui, "Practise colour runs", Btn::Plain).clicked() {
+                                    app.start(crate::plan::runs_spec(76.0), super::Purpose::Free);
+                                }
                                 if i.text.contains("Switching") && button(ui, "Lesson: moving between zones", Btn::Plain).clicked() {
                                     app.technique.open("Moving between zones");
                                     app.tab = Tab::Technique;

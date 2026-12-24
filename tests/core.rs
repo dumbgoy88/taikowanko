@@ -346,10 +346,10 @@ fn perform(c: &Chart, f: impl Fn(usize, &Note, &str, usize) -> Option<(f64, bool
     for g in groups(c) {
         let col = g.colors(&c.notes);
         for p in 0..g.len {
-            let n = &c.notes[g.start + p];
+            let (i, n) = (g.start + p, &c.notes[g.start + p]);
             if let Some((d, right)) = f(g.start + p, n, &col, p) {
                 let k = if right { n.kind } else { n.kind.flip() };
-                j.press(Press { time: n.time + d, zone: if k == Kind::Don { Zone::RightDon } else { Zone::RightKa } });
+                j.press(Press { time: n.time + d, zone: match (k, i % 2) { (Kind::Don, 0) => Zone::RightDon, (Kind::Don, _) => Zone::LeftDon, (_, 0) => Zone::RightKa, _ => Zone::LeftKa } });
             }
         }
     }
@@ -425,7 +425,7 @@ fn sessions_are_stored_and_simulated_ones_kept_apart() {
 fn easy_wins_and_hard_losses_do_not_move_the_level_the_wrong_way() {
     let play = |stars: f64, accuracy: f64| coach::Session {
         id: 0, started: 0, chart_key: "k".into(), title: "t".into(), activity: "Song".into(), speed: 1.0, config: Default::default(),
-        summary: coach::Summary { notes: 200, accuracy, ..Default::default() }, stars,
+        summary: coach::Summary { notes: 200, great: (accuracy * 200.0) as usize, accuracy, ..Default::default() }, stars,
     };
     let level = |v: &[coach::Session]| coach::level_history(v).last().unwrap().1;
     let base = vec![play(2.0, 0.9), play(2.0, 0.9), play(2.0, 0.9)];
@@ -658,4 +658,28 @@ fn a_different_export_never_replaces_an_earlier_one() {
     write_set(&t.0.join("in"), "s", &mixed_bursts());
     let b = taikowanko::export::osz(&e, &out).unwrap();
     assert!(a != b && a.exists() && b.exists());
+}
+
+#[test]
+fn early_exercises_pass_on_reading_and_late_ones_on_timing() {
+    use taikowanko::training::{pass_mark, score};
+    // A real first run: nearly everything hit in the right colour, loosely timed.
+    let s = coach::Summary { notes: 116, great: 88, ok: 22, bad: 4, missed: 2, accuracy: 0.853, ..Default::default() };
+    assert!(score(1, &s) >= pass_mark(1));
+    assert_eq!(score(6, &s), 0.853);
+    // Hitting the wrong zone is never a pass on a reading exercise.
+    let w = coach::Summary { notes: 100, great: 85, wrong: 15, accuracy: 0.85, ..Default::default() };
+    assert!((1..=4).all(|i| score(i, &w) < pass_mark(i)));
+}
+
+#[test]
+fn coach_notices_an_idle_side_and_weak_long_runs() {
+    let c = drill_chart("runs", 90.0, bars_to_notes(&["DDK-----", "DDKKDDK-", "KKD-----", "KKDDKKD-"].repeat(12), 90.0, 0.0));
+    let (even, _) = perform(&c, |i, _, g, _| Some((wobble(i), g.len() < 5 || i % 2 == 0)));
+    let mut h = even.clone();
+    h.iter_mut().for_each(|x| x.zone = Some(if x.zone.unwrap().kind() == Kind::Don { Zone::RightDon } else { Zone::RightKa }));
+    let t = coach::insights(&h);
+    assert!(t.iter().any(|i| i.text.contains("Longer runs")), "{t:#?}");
+    assert!(t.iter().any(|i| i.text.contains("right half of the drum")), "{t:#?}");
+    assert!(coach::insights(&even).iter().all(|i| !i.text.contains("half of the drum")));
 }

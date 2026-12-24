@@ -37,7 +37,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         return;
                     }
                     for (i, t) in app.batch.clone().iter().enumerate() {
-                        let best = app.sessions.iter().filter(|s| s.chart_key == t.key && s.counts()).map(|s| s.summary.accuracy).fold(0.0, f64::max);
+                        let best = app.sessions.iter().filter(|s| s.chart_key == t.key && s.counts()).map(|s| crate::training::score(t.slot, &s.summary)).fold(0.0, f64::max);
                         if row(ui, app, i, t, best) {
                             app.practice.selected = i;
                         }
@@ -56,6 +56,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         if button(ui, "Burst reading", Btn::Plain).on_hover_text("Random three-note bursts, so you have to read.").clicked() {
                             let s = plan::reading_spec(app.now, 80.0, 12);
                             app.start(s, Purpose::Free);
+                        }
+                        if button(ui, "Colour runs", Btn::Plain).on_hover_text("8th-note runs that grow longer and keep changing colour.").clicked() {
+                            app.start(plan::runs_spec(80.0), Purpose::Free);
                         }
                         if button(ui, "Getting back in", Btn::Plain).on_hover_text("Practise letting go of a mess and re-entering.").clicked() {
                             app.st.overlays.recovery = true;
@@ -111,7 +114,7 @@ fn row(ui: &mut Ui, app: &App, i: usize, t: &crate::training::Exercise, best: f6
     let song = t.info.original.split(" [").next().unwrap_or("");
     p.with_clip_rect(Rect::from_min_max(r.min, r.max - vec2(96.0, 0.0))).text(r.left_top() + vec2(50.0, 27.0), Align2::LEFT_TOP, song, body(13.0), MUTED);
     p.text(r.right_top() + vec2(-10.0, 6.0), Align2::RIGHT_TOP, format!("★{:.2}", t.info.measured), bold(14.5), INK);
-    let (s, c) = if best >= t.info.pass { (format!("{:.0}% passed", best * 100.0), GREEN) } else if best > 0.0 { (format!("best {:.0}%", best * 100.0), MUTED) } else { ("new".into(), RED) };
+    let (s, c) = if best >= crate::training::pass_mark(t.slot) { (format!("{:.0}% passed", best * 100.0), GREEN) } else if best > 0.0 { (format!("best {:.0}%", best * 100.0), MUTED) } else { ("new".into(), RED) };
     p.text(r.right_top() + vec2(-10.0, 27.0), Align2::RIGHT_TOP, s, body(13.0), c);
     if resp.has_focus() {
         ui.painter().rect_stroke(r, 0.0, Stroke::new(2.0, GOLD), StrokeKind::Inside);
@@ -134,6 +137,7 @@ fn detail(app: &mut App, ui: &mut Ui) {
         return;
     };
     let i = &t.info;
+    let success = crate::training::success_text(t.slot);
     panel(ui, &format!("Exercise {:02}: {}", t.slot, i.focus), |ui| {
         ui.horizontal_wrapped(|ui| {
             stars(ui, i.measured).on_hover_text(crate::difficulty::CALCULATOR);
@@ -186,7 +190,7 @@ fn detail(app: &mut App, ui: &mut Ui) {
             ("Why this song", &i.why_song),
             ("What it trains", &i.skill),
             ("How to play it", &i.approach),
-            ("What good looks like", &i.success),
+            ("What good looks like", &success),
             ("What is in it", &i.patterns),
             ("Changed from the original", &i.changes),
         ] {

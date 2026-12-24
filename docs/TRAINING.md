@@ -48,6 +48,8 @@ Every statement needs a minimum sample and a clear difference, and shows its num
 | Early or late on average | 40 hits, more than 9 ms, statistically clear |
 | Rushing or dragging within a group | 10 groups, more than 10 ms relative to the first note |
 | Switching colours, centre against rim | 24 notes each, matched by spacing |
+| Long colour-changing runs against short groups | 40 notes each |
+| One half of the drum used for over 80% | 200 hits; says nothing about which hand |
 | One pattern against others | 6 groups each at similar speed; below 15 it says "Early sign" |
 | Recovery | 6 slips |
 
@@ -58,11 +60,13 @@ Drum side is not treated as hand. Only the two assessment parts that prescribe a
 then only to say which side the groups began on.
 
 **Working level**: recent full plays at normal speed, weighted towards the latest. 90% on a chart
-means its rating is your level; every 10% above or below counts for about 0.3★. A clean run on
+(halfway between accuracy and notes hit) means its rating is your level; every 10% above or below counts for about 0.3★. A clean run on
 something easier never lowers it, and a rough run on something much harder never raises it. Converted
 osu!standard maps are rated as taiko, so the number can be far below the one osu! shows for them.
 
-**Passing an exercise** takes the whole chart, at full speed, with its own colours. Loops, slower
+**Passing an exercise** takes the whole chart, at full speed, with its own colours. Exercises 1 to 4
+pass on notes hit in the right colour (93, 93, 90, 88%), because reading and zone choice are what
+they teach. Exercises 5 and 6 pass on accuracy (87, 85%), where an OK counts half. Loops, slower
 speeds and single-note versions are practice and do not count as passes.
 
 ## Sessions
