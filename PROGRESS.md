@@ -1,6 +1,6 @@
 # Progress
 
-State on 23 December 2026: first usable release. All five phases are in place.
+State on 24 December 2026: version 0.2.0, which adds players. All five phases are in place.
 
 ## Works, and how it was checked
 
