@@ -41,9 +41,18 @@ pub fn install(ctx: &Context) {
     add("round-b", include_bytes!("../../assets/fonts/MPLUSRounded1c-ExtraBold.ttf"));
     add("dot", include_bytes!("../../assets/fonts/DotGothic16-Regular.ttf"));
     // Korean and rarer kanji come from the system font when there is one.
-    let cjk = ["/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"].iter().find_map(|p| std::fs::read(p).ok());
-    let extra = cjk.map(|b| f.font_data.insert("cjk".into(), Arc::new(FontData::from_owned(b)))).is_some();
-    let chain = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).chain(extra.then(|| "cjk".to_string())).collect() };
+    // Each line is one script and the places its font may be in.
+    let sets: &[&[&str]] = if cfg!(windows) {
+        &[&["C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/msgothic.ttc"], &["C:/Windows/Fonts/malgun.ttf"], &["C:/Windows/Fonts/msyh.ttc"]]
+    } else {
+        &[&["/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]]
+    };
+    let mut extra = Vec::new();
+    for (i, b) in sets.iter().filter_map(|s| s.iter().find_map(|p| std::fs::read(p).ok())).enumerate() {
+        extra.push(format!("system{i}"));
+        f.font_data.insert(extra[i].clone(), Arc::new(FontData::from_owned(b)));
+    }
+    let chain = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).chain(extra.clone()).collect() };
     f.families.insert(FontFamily::Proportional, chain(&["round", "dot"]));
     f.families.insert(FontFamily::Monospace, chain(&["dot", "round"]));
     f.families.insert(FontFamily::Name("bold".into()), chain(&["round-b", "dot"]));

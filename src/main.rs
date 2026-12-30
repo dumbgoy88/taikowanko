@@ -1,9 +1,13 @@
 //! Window, OpenGL context and event loop.
 
+// Started from Explorer there should be no console next to the window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod shot;
 
 use anyhow::{Context as _, Result, anyhow};
 use egui::{Event as E, Key, Modifiers, Pos2, Vec2};
+use glow::HasContext as _;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::{Keycode, Mod};
 use std::sync::Arc;
@@ -24,9 +28,38 @@ usage: taikowanko            open the app
 Add --player NAME in front of any of these to choose whose results to use.
 Without it, commands use whoever played last and the app asks if there are several.
 
-Data lives in ~/.local/share/taikowanko (set TAIKOWANKO_DATA to use another folder).";
+Data lives in ~/.local/share/taikowanko, on Windows in %LOCALAPPDATA%\\Taikowanko
+(set TAIKOWANKO_DATA to use another folder).";
+
+/// With no console to read, an error needs a window.
+fn show_error(text: &str) {
+    let _ = sdl3::messagebox::show_simple_message_box(sdl3::messagebox::MessageBoxFlag::ERROR, "Taikowanko", text, None);
+}
+
+/// Windows only: print to the console this was started from, and leave a trace of crashes.
+#[cfg(windows)]
+fn prepare() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    // Safety: takes no pointers; fails harmlessly when there is no parent console.
+    unsafe { AttachConsole(u32::MAX) };
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |i| {
+        before(i);
+        let file = taikowanko::db::data_dir().join("crash.txt");
+        let _ = std::fs::write(&file, format!("Taikowanko {}\n{i}\n", env!("CARGO_PKG_VERSION")));
+        // A broken beatmap may fail on a worker thread. That is handled and nobody needs to know.
+        if std::thread::current().name() == Some("main") {
+            show_error(&format!("Something went wrong and Taikowanko has to close.\n\n{i}\n\nThis is also in {}", file.display()));
+        }
+    }));
+}
 
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    prepare();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut named = None;
     if args.first().is_some_and(|a| a == "--player") {
@@ -42,7 +75,12 @@ fn main() -> Result<()> {
         // Development aid: render a screen off-screen and save it. See docs/DEVELOPMENT.md.
         Some("shot") => shot::run(&args[1..], &player())?,
         Some(x) => return Err(anyhow!("unknown option {x}\n\n{HELP}")),
-        None => gui(&player(), named.is_some())?,
+        None => {
+            if let Err(e) = gui(&player(), named.is_some()) {
+                show_error(&format!("Taikowanko could not start.\n\n{e:#}"));
+                return Err(e);
+            }
+        }
     }
     Ok(())
 }
@@ -86,9 +124,15 @@ pub struct Gfx {
 
 impl Gfx {
     pub fn new(video: &sdl3::VideoSubsystem, size: (u32, u32)) -> Result<Gfx> {
+        // Laptops from around 2010 stop short of 3.3, and 2.1 is enough to draw everything here.
+        use sdl3::video::GLProfile::{Compatibility, Core};
+        Self::with(video, size, Core, (3, 3)).or_else(|e| Self::with(video, size, Compatibility, (2, 1)).map_err(|_| e))
+    }
+
+    fn with(video: &sdl3::VideoSubsystem, size: (u32, u32), profile: sdl3::video::GLProfile, version: (u8, u8)) -> Result<Gfx> {
         let attr = video.gl_attr();
-        attr.set_context_profile(sdl3::video::GLProfile::Core);
-        attr.set_context_version(3, 3);
+        attr.set_context_profile(profile);
+        attr.set_context_version(version.0, version.1);
         attr.set_double_buffer(true);
         let mut window = video.window("Taikowanko", size.0, size.1).opengl().resizable().high_pixel_density().build()?;
         let _ = window.set_minimum_size(960, 640);
@@ -170,6 +214,9 @@ fn gui(player: &str, chosen: bool) -> Result<()> {
     // KDE matches the window to its launcher by this id.
     sdl3::hint::set("SDL_APP_ID", "taikowanko");
     sdl3::hint::set("SDL_APP_NAME", "Taikowanko");
+    // Ordinary key messages on Windows are stamped by a clock that moves in steps of about 16 ms.
+    // Raw input is read by a thread of its own and stamped as it arrives.
+    sdl3::hint::set("SDL_WINDOWS_RAW_KEYBOARD", "1");
     let sdl = sdl3::init()?;
     let video = sdl.video()?;
     let audio = sdl.audio().ok();
@@ -199,6 +246,7 @@ fn gui(player: &str, chosen: bool) -> Result<()> {
 
     let debug = std::env::var_os("TAIKOWANKO_DEBUG").is_some();
     if debug {
+        eprintln!("OpenGL {:?}", g.painter.gl().version());
         eprintln!("video {} at {:?} px, scale {}, {refresh:.0} Hz, audio {:?}", video.current_video_driver(), g.window.size_in_pixels(), g.window.display_scale(), audio.as_ref().map(|a| a.current_audio_driver()));
     }
     let mut gaps: Vec<f32> = Vec::new();

@@ -11,10 +11,12 @@ use crate::{analyze, difficulty};
 use anyhow::{Context, Result, bail};
 use md5::{Digest, Md5};
 use std::io::{BufRead, Read};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
+
+/// The Windows version comes without this: running and stopping the generator is only known to work here.
+pub const AVAILABLE: bool = cfg!(unix);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Install {
@@ -27,6 +29,9 @@ pub struct Install {
 
 /// Look next to this project and in the usual home folders.
 pub fn find() -> Option<Install> {
+    if !AVAILABLE {
+        return None;
+    }
     let mut dirs: Vec<PathBuf> = std::env::var_os("MAPPERATORINATOR_DIR").map(PathBuf::from).into_iter().collect();
     for start in [std::env::current_dir().ok(), std::env::current_exe().ok(), Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")))].into_iter().flatten() {
         dirs.extend(start.ancestors().take(6).map(|a| a.join("Mapperatorinator")));
@@ -100,6 +105,7 @@ pub fn args(i: &Install, r: &Request, out: &Path) -> Vec<String> {
     a
 }
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
@@ -120,15 +126,17 @@ pub fn generate(i: &Install, r: &Request, progress: &library::Progress) -> Resul
     std::fs::create_dir_all(&out)?;
     let say = |m: &str| *progress.message.lock().unwrap() = m.to_string();
     say("Starting Mapperatorinator");
-    let mut child = Command::new(&i.python)
+    let mut run = Command::new(&i.python);
+    // Own process group, so that cancelling also reaches any workers it starts.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut run, 0);
+    let mut child = run
         .args(args(i, r, &out))
         .current_dir(&i.dir)
         .envs([("HF_HUB_OFFLINE", "1"), ("TRANSFORMERS_OFFLINE", "1"), ("PYTHONUNBUFFERED", "1"), ("HYDRA_FULL_ERROR", "1")])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        // Own process group, so that cancelling also reaches any workers it starts.
-        .process_group(0)
         .spawn()
         .context("could not start the generator")?;
     let err = child.stderr.take().unwrap();
@@ -164,7 +172,10 @@ pub fn generate(i: &Install, r: &Request, progress: &library::Progress) -> Resul
         }
         if progress.cancel.load(Ordering::Relaxed) {
             // Safety: plain syscall; a negative id addresses the group created above.
-            unsafe { kill(-(child.id() as i32), 9) };
+            #[cfg(unix)]
+            unsafe {
+                kill(-(child.id() as i32), 9)
+            };
             let _ = child.kill();
             let _ = child.wait();
             let _ = std::fs::remove_dir_all(&out);

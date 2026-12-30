@@ -39,12 +39,15 @@ pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("TAIKOWANKO_DATA") {
         return PathBuf::from(d);
     }
+    if cfg!(windows) {
+        return std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData/Local")).join("Taikowanko");
+    }
     let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"));
     base.join("taikowanko")
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into())
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| "/".into())
 }
 
 impl Db {

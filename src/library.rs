@@ -89,33 +89,57 @@ impl Source {
         match self.kind {
             SourceKind::Lazer => "osu!lazer",
             SourceKind::Stable => "osu!stable",
+            SourceKind::Folder if self.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("osz")) => ".osz",
             SourceKind::Folder => "Folder",
         }
     }
 }
 
-/// Look in the places osu! is known to live. Bounded: never walks whole drives.
-pub fn discover() -> Vec<Source> {
-    let h = home();
-    let mut out: Vec<Source> = Vec::new();
-    let mut add = |kind, path: PathBuf| {
-        let path = path.canonicalize().unwrap_or(path);
-        if !out.iter().any(|s: &Source| s.path == path) {
-            out.push(Source { kind, path, enabled: true });
+/// The path as programs and people write it. Windows answers with a `\\?\` form that FFmpeg cannot open.
+pub fn real(path: PathBuf) -> PathBuf {
+    let p = path.canonicalize().unwrap_or(path);
+    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(s) => match s.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}").into(),
+            None => s.into(),
+        },
+        None => p,
+    }
+}
+
+/// Songs folder of an osu!stable installation, which its settings may have moved.
+fn songs(root: &Path) -> Option<PathBuf> {
+    let moved = std::fs::read_dir(root).ok()?.flatten().find_map(|e| {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        if !n.starts_with("osu!.") || !n.ends_with(".cfg") || n == "osu!.cfg" {
+            return None;
         }
-    };
-    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| h.join(".local/share"));
-    for base in [data.join("osu"), h.join(".var/app/sh.ppy.osu/data/osu")] {
-        // lazer records a relocated library in storage.ini.
-        let moved = std::fs::read_to_string(base.join("storage.ini")).ok().and_then(|t| {
-            t.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == "FullPath").map(|(_, v)| PathBuf::from(v.trim())))
-        });
-        for p in moved.into_iter().chain([base]) {
-            if p.join("client.realm").is_file() && p.join("files").is_dir() {
-                add(SourceKind::Lazer, p);
-            }
+        let t = std::fs::read(e.path()).ok()?;
+        let t = String::from_utf8_lossy(&t);
+        let dir = t.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == "BeatmapDirectory"))?.1.trim().to_string();
+        Some(root.join(&dir)).filter(|d| !dir.is_empty() && d.is_dir())
+    });
+    moved.or_else(|| Some(root.join("Songs"))).filter(|d| d.is_dir())
+}
+
+/// Where osu!lazer keeps its data and where osu!stable may be installed.
+#[cfg(windows)]
+fn places() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let dir = |k: &str, or: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_else(|| home().join(or));
+    let local = dir("LOCALAPPDATA", "AppData/Local");
+    let mut roots = vec![local.join("osu!")];
+    for d in 'C'..='H' {
+        for p in ["osu!", "osu", "Games/osu!", "Games/osu", "Program Files/osu!", "Program Files (x86)/osu!"] {
+            roots.push(PathBuf::from(format!("{d}:/")).join(p));
         }
     }
+    (vec![dir("APPDATA", "AppData/Roaming").join("osu")], roots)
+}
+
+#[cfg(not(windows))]
+fn places() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let h = home();
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| h.join(".local/share"));
     let mut roots = vec![h.join(".osu"), h.join("osu"), h.join("osu!"), h.join("Games/osu"), data.join("osu-stable"), data.join("osu-wine/OSU")];
     let mut prefixes = vec![h.join(".wine"), data.join("osu-wine/pfx"), data.join("osu-wine")];
     for d in [data.join("wineprefixes"), data.join("bottles/bottles"), h.join("Games"), h.join("Faugus"), data.join("Steam/steamapps/compatdata")] {
@@ -131,10 +155,37 @@ pub fn discover() -> Vec<Source> {
             roots.push(e.path().join("AppData/Local/osu!"));
         }
     }
-    for r in roots {
-        if r.join("Songs").is_dir() {
-            add(SourceKind::Stable, r.join("Songs"));
+    (vec![data.join("osu"), h.join(".var/app/sh.ppy.osu/data/osu")], roots)
+}
+
+/// Look in the places osu! is known to live. Bounded: never walks whole drives.
+pub fn discover() -> Vec<Source> {
+    let (lazer, stable) = places();
+    found(lazer, stable)
+}
+
+/// The installations that really are in the given places.
+pub fn found(lazer: Vec<PathBuf>, stable: Vec<PathBuf>) -> Vec<Source> {
+    let mut out: Vec<Source> = Vec::new();
+    let mut add = |kind, path: PathBuf| {
+        let path = real(path);
+        if !out.iter().any(|s: &Source| s.path == path) {
+            out.push(Source { kind, path, enabled: true });
         }
+    };
+    for base in lazer {
+        // lazer records a relocated library in storage.ini.
+        let moved = std::fs::read_to_string(base.join("storage.ini")).ok().and_then(|t| {
+            t.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == "FullPath").map(|(_, v)| PathBuf::from(v.trim())))
+        });
+        for p in moved.into_iter().chain([base]) {
+            if p.join("client.realm").is_file() && p.join("files").is_dir() {
+                add(SourceKind::Lazer, p);
+            }
+        }
+    }
+    for r in stable.iter().filter_map(|r| songs(r)) {
+        add(SourceKind::Stable, r);
     }
     out
 }

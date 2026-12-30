@@ -83,6 +83,7 @@ impl Profiles {
 
     /// Everyone, with enough to recognise themselves by. One unreadable database does not hide the rest.
     pub fn list(&self) -> Vec<Player> {
+        self.sweep();
         self.ids()
             .into_iter()
             .map(|id| match self.open(&id) {
@@ -157,6 +158,18 @@ impl Profiles {
         ensure!(id != MAIN, "The first player cannot be removed.");
         ensure!(self.ids().iter().any(|x| x == id), "that player no longer exists");
         ensure!(self.active() != id, "Switch to somebody else first.");
-        std::fs::remove_dir_all(self.dir().join(id)).context("removing the player")
+        self.sweep();
+        // Moved aside first. Windows refuses while a scan still has a file open there, and then nothing
+        // has been deleted; otherwise the player is gone, and the files as soon as nobody reads them.
+        std::fs::rename(self.dir().join(id), self.dir().join(format!("removed-{id}"))).context("This player's data is still in use. Try again in a moment")?;
+        self.sweep();
+        Ok(())
+    }
+
+    /// Finish removals that an open file held up.
+    fn sweep(&self) {
+        for e in std::fs::read_dir(self.dir()).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("removed-p")) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
     }
 }

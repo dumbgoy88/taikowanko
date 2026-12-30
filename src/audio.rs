@@ -32,12 +32,25 @@ impl Pcm {
     }
 }
 
-/// Decode any audio file with the system FFmpeg. The source is only ever read.
+/// FFmpeg or ffprobe: the copy next to this program if there is one, otherwise the system's.
+pub fn tool(name: &str) -> Command {
+    let near = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))).filter(|p| p.is_file());
+    #[allow(unused_mut)]
+    let mut c = near.map(Command::new).unwrap_or_else(|| Command::new(name));
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW: no console flashing up for every song.
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    }
+    c
+}
+
+/// Decode any audio file with FFmpeg. The source is only ever read.
 pub fn decode(path: &Path) -> Result<Pcm> {
     ensure!(path.is_file(), "audio file is not available: {}", path.display());
     let mut url = std::ffi::OsString::from("file:");
     url.push(path);
-    let out = Command::new("ffmpeg")
+    let out = tool("ffmpeg")
         .args(["-nostdin", "-v", "error", "-i"])
         .arg(url)
         .args(["-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "f32le", "-"])
@@ -53,7 +66,11 @@ pub fn decode(path: &Path) -> Result<Pcm> {
 
 mod rb {
     use std::ffi::{c_double, c_int, c_uint, c_void};
-    #[link(name = "rubberband")]
+    // Built into the program on Windows, see tools/windows.sh.
+    #[cfg_attr(windows, link(name = "rubberband", kind = "static"))]
+    #[cfg_attr(windows, link(name = "stdc++", kind = "static"))]
+    #[cfg_attr(windows, link(name = "winpthread", kind = "static"))]
+    #[cfg_attr(not(windows), link(name = "rubberband"))]
     unsafe extern "C" {
         pub fn rubberband_new(rate: c_uint, ch: c_uint, opts: c_int, time: c_double, pitch: c_double) -> *mut c_void;
         pub fn rubberband_delete(s: *mut c_void);

@@ -1,6 +1,6 @@
 # Progress
 
-State on 24 December 2026: version 0.4.0, with players, runs that follow the player, next-day recall, and a view of everything since the start. All five phases are in place.
+State on 30 December 2026: version 0.5.0, with players, runs that follow the player, next-day recall, a view of everything since the start, and a Windows beta. All five phases are in place.
 
 ## Works, and how it was checked
 
@@ -19,7 +19,8 @@ State on 24 December 2026: version 0.4.0, with players, runs that follow the pla
 | Players | real screens driven by a script on a copy of real data: add a friend, play, switch back with the drum; the first player's level, sessions and advice were unchanged |
 | Colour runs, recall | tempo rules, next-day clock and stopping tested with scripted results; played through by a scripted player. Not yet played on the drum |
 | Then and now | made-up histories with known progress, rust, harder songs and a new audio offset; 1,005 made-up sessions on screen. Real data is still too young to compare |
-| Tests | 84 automated tests on synthetic data |
+| Windows beta | the packaged program under Wine: all tests, osu!lazer and plain .osz libraries, file dialog, OpenGL, playing and loops by a scripted player, key presses. Never on real Windows |
+| Tests | 86 automated tests on synthetic data |
 | Independent review | Codex reviewed timing, judging, statistics and file handling; all 20 findings were confirmed and fixed |
 
 ## Not verified
@@ -29,6 +30,8 @@ State on 24 December 2026: version 0.4.0, with players, runs that follow the pla
 - Calibration has not been run with real taps. Average timing was within 13 ms without it.
 - osu!stable, Flatpak and Wine locations follow known layouts, but only lazer exists on this machine.
 - Game-pad modes of the drum (Switch, Xbox) are supported in code and untested.
+- Windows: no real Windows computer or drum yet. Sound delay, key timing and the drum's name there are
+  untested, as is an osu!stable installation.
 - Whether the lessons and exercises actually help. That is what the next weeks are for.
 
 ## Known limits

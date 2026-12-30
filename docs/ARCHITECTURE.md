@@ -43,6 +43,11 @@ remember it. Separate files cannot leak. The cost is a copy of the chart index, 
 when a player is added. Background work opens the database it was started from, so switching players
 in the middle never files a result under the wrong name.
 
+**Windows from Linux.** `tools/windows.sh` cross-compiles with MinGW. SDL3 hides most differences. Those
+that remain: raw keyboard input, because ordinary key messages are stamped in steps of about 16 ms; Rubber
+Band built into the program and a small FFmpeg next to it; paths without the `\\?\` prefix. The
+generator stays out, since it is only started and stopped with Linux means.
+
 ## Threads
 
 Main: input, judging, drawing. Audio callback: mixing only. Workers: indexing, decoding and
@@ -50,7 +55,7 @@ stretching, song analysis, generation. Workers open their own database connectio
 
 ## Storage
 
-`~/.local/share/taikowanko/taikowanko.sqlite`, versioned with `PRAGMA user_version`. `charts` is a
+`~/.local/share/taikowanko/taikowanko.sqlite` (Windows: `%LOCALAPPDATA%\Taikowanko`), versioned with `PRAGMA user_version`. `charts` is a
 cache and can be rebuilt; `sessions` and `hits` are the history. Scripted runs are stored with
 `simulated = 1` and never counted. Nothing deletes from `sessions` or `hits`. The long view keeps a small
 summary of each session in memory, made a few milliseconds per frame when it is first opened.

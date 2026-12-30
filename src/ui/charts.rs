@@ -69,6 +69,9 @@ pub struct Song {
 }
 
 impl State {
+    pub fn show_sources(&mut self) {
+        self.view = View::Sources;
+    }
     pub fn open(&mut self, key: &str) {
         self.pending = Some(key.into());
         self.view = View::Library;
@@ -109,7 +112,7 @@ fn library_view(app: &mut App, ui: &mut Ui) {
             panel(ui, &format!("{} charts", app.charts.shown.len()), |ui| {
                 let s = &mut app.charts;
                 let mut ch = ui.add(TextEdit::singleline(&mut s.search).hint_text("Title, artist, mapper…").desired_width(f32::INFINITY)).changed();
-                ch |= choice(ui, &mut s.kind, &[(KindFilter::Native, "Taiko charts"), (KindFilter::Converted, "Converted"), (KindFilter::Generated, "Generated")]);
+                ch |= choice(ui, &mut s.kind, &[(KindFilter::Native, "Taiko charts"), (KindFilter::Converted, "Converted"), (KindFilter::Generated, "Generated")][..if mapgen::AVAILABLE { 3 } else { 2 }]);
                 ch |= choice(ui, &mut s.range, &[(None, "All"), (Some((0.0, 1.5)), "–1.5★"), (Some((1.5, 2.0)), "1.5–2"), (Some((2.0, 2.5)), "2–2.5"), (Some((2.5, 3.2)), "2.5–3.2"), (Some((3.2, 99.0)), "3.2+")]);
                 ui.horizontal(|ui| {
                     ch |= ui.checkbox(&mut s.only_bursts, "Has bursts").changed();
@@ -386,7 +389,7 @@ fn curve(ui: &mut Ui, step: f64, v: &[f64], c: &Chart, spots: &[HardSpot]) {
 }
 
 fn probe(path: &std::path::Path) -> (String, String) {
-    let out = std::process::Command::new("ffprobe")
+    let out = crate::audio::tool("ffprobe")
         .args(["-v", "error", "-show_entries", "format_tags=title,artist:stream_tags=title,artist", "-of", "json"])
         .arg(path)
         .output();
@@ -426,6 +429,11 @@ fn save_song(db: &crate::db::Db, s: &Song, stamp: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Windows puts quotes around a copied path.
+fn typed(s: &str) -> &str {
+    s.trim().trim_matches('"')
+}
+
 const AUDIO: [&str; 7] = ["mp3", "flac", "ogg", "wav", "m4a", "opus", "aac"];
 
 fn song_view(app: &mut App, ui: &mut Ui) {
@@ -450,20 +458,20 @@ fn song_view(app: &mut App, ui: &mut Ui) {
                 ui.label(small("One song or one album folder at a time. Nothing is scanned in the background and your files are only read."));
                 let mut go = false;
                 ui.horizontal(|ui| {
-                    let r = ui.add(TextEdit::singleline(&mut app.charts.path).hint_text("/mnt/P/Music/…").desired_width(ui.available_width() - 90.0));
+                    let r = ui.add(TextEdit::singleline(&mut app.charts.path).hint_text(if cfg!(windows) { r"C:\Users\you\Music" } else { "/mnt/P/Music/…" }).desired_width(ui.available_width() - 90.0));
                     go = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     go |= button(ui, "Open", Btn::Plain).clicked();
                 });
                 ui.horizontal(|ui| {
-                    for d in ["/mnt/P/Music", "/mnt/D/Music"] {
-                        if std::path::Path::new(d).is_dir() && button(ui, d, Btn::Quiet).clicked() {
-                            app.charts.path = d.into();
+                    for d in [crate::db::home().join("Music"), "/mnt/P/Music".into(), "/mnt/D/Music".into()] {
+                        if d.is_dir() && button(ui, &d.display().to_string(), Btn::Quiet).clicked() {
+                            app.charts.path = d.display().to_string();
                             go = true;
                         }
                     }
                 });
                 if go {
-                    let p = std::path::PathBuf::from(app.charts.path.trim());
+                    let p = std::path::PathBuf::from(typed(&app.charts.path));
                     if p.is_dir() {
                         let mut v: Vec<_> = std::fs::read_dir(&p)
                             .into_iter()
@@ -518,7 +526,7 @@ fn song_view(app: &mut App, ui: &mut Ui) {
             }
             let Some(mut s) = app.charts.song.take() else {
                 panel(ui, "What you can do with it", |ui| {
-                    ui.label("Drill any pattern over a song you like, or have a chart generated for it by the Mapperatorinator you already have installed.");
+                    ui.label(if mapgen::AVAILABLE { "Drill any pattern over a song you like, or have a chart generated for it by the Mapperatorinator you already have installed." } else { "Drill any pattern over a song you like. The beat is found for you." });
                 });
                 return;
             };
@@ -600,6 +608,9 @@ pub fn song_drill(s: &Song, colors: &str) -> super::play::PlaySpec {
 }
 
 fn generator(app: &mut App, ui: &mut Ui, s: &Song) {
+    if !mapgen::AVAILABLE {
+        return;
+    }
     let inst = app.charts.install.get_or_insert_with(mapgen::find).clone();
     panel(ui, "Generate a chart", |ui| {
         let Some(i) = inst else {
@@ -648,7 +659,7 @@ fn sources_view(app: &mut App, ui: &mut Ui) {
     ScrollArea::vertical().show(ui, |ui| {
         panel(ui, "Found on this computer", |ui| {
             if app.st.sources.is_empty() {
-                ui.label("No osu! installation was found in the usual places. Add a folder below.");
+                ui.label("No osu! installation was found in the usual places. Add your songs below: an osu! folder, or .osz files.");
             }
             let mut rescan = false;
             let mut drop = None;
@@ -671,13 +682,22 @@ fn sources_view(app: &mut App, ui: &mut Ui) {
             }
             ui.horizontal(|ui| {
                 ui.add(TextEdit::singleline(&mut app.charts.new_source).hint_text("Songs folder, .osz file or any folder with charts").desired_width(420.0));
-                if button(ui, "Add", Btn::Plain).clicked() && !app.charts.new_source.trim().is_empty() {
-                    let p = std::path::PathBuf::from(app.charts.new_source.trim());
+                if button(ui, "Add", Btn::Plain).clicked() && !typed(&app.charts.new_source).is_empty() {
+                    let p = std::path::PathBuf::from(typed(&app.charts.new_source));
                     app.add_source(p);
                 }
                 if button(ui, "Scan again", Btn::Plain).clicked() {
                     rescan = true;
                 }
+            });
+            ui.horizontal(|ui| {
+                if button(ui, "Choose .osz files", Btn::Plain).clicked() {
+                    app.pick(false);
+                }
+                if button(ui, "Choose a folder", Btn::Plain).clicked() {
+                    app.pick(true);
+                }
+                ui.label(small("Or drop them anywhere on this window. They stay where they are."));
             });
             if rescan {
                 app.start_index();
@@ -690,14 +710,15 @@ fn sources_view(app: &mut App, ui: &mut Ui) {
             let n = |k: &str| app.lib.iter().filter(|e| e.kind == k).count();
             let audio = app.lib.iter().filter(|e| e.audio.is_some()).count();
             Grid::new("lib").num_columns(2).spacing(vec2(24.0, 4.0)).show(ui, |ui| {
-                for (k, v) in [
+                let rows = [
                     ("Beatmap sets", sets.len().to_string()),
                     ("Taiko charts", n("native").to_string()),
                     ("Converted from standard", n("converted").to_string()),
                     ("Generated here", n("generated").to_string()),
                     ("Song file available", format!("{audio} of {}", app.lib.len())),
                     ("Not usable (mania, catch, broken)", app.report.as_ref().map(|r| r.unsupported.to_string()).unwrap_or("–".into())),
-                ] {
+                ];
+                for (k, v) in rows.into_iter().filter(|r| mapgen::AVAILABLE || r.0 != "Generated here") {
                     ui.label(small(k));
                     ui.label(v);
                     ui.end_row();

@@ -20,10 +20,21 @@ env TAIKOWANKO_DATA=/tmp/tw taikowanko shot play out.png 1280x820 22   # after 2
 Scenes: `home practice charts why patterns pattern:DDK pattern:DDD:t technique "lesson:Let it bounce"
 progress progress-all controller settings interlude assessment play clean notation don runs loop pause results
 assessment-results reading simplify nav plans players manage handover ladder
-ladder-results sides recall recall-results rest nap pass-results`.
+ladder-results sides recall recall-results rest nap pass-results sources`.
 `handover` adds a friend, plays as them, switches back and fails if any result changed hands; it writes,
 so give it a scratch folder and `SHOT_RECORD=1`. `SHOT_SCALE=2` checks high DPI. A scripted player
 strikes the notes through the normal input path. Its runs are marked as simulated.
+
+## Windows
+
+```fish
+rustup target add x86_64-pc-windows-gnu      # once; also needs the MinGW-w64 compiler
+tools/windows.sh                             # target/windows/taikowanko-…-windows-x86_64.zip
+env TEST=1 WINEPREFIX=/somewhere/new tools/windows.sh   # the tests as a Windows program, under Wine
+```
+
+`examples/keys.rs` prints how precisely key presses are stamped; worth running on a real Windows
+computer. `TAIKOWANKO_DEBUG=1` works there too, from a terminal.
 
 ## Wanko
 

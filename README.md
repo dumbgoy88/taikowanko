@@ -1,6 +1,6 @@
 # Taikowanko (太鼓わんこ)
 
-A Taiko practice app for Linux, for people with good rhythm and new sticks. It was made for playing
+A Taiko practice app for Linux, with a Windows beta, for people with good rhythm and new sticks. It was made for playing
 osu!taiko on a physical drum, and works on a keyboard too. It reads your installed osu!
 charts, works out what is in them, makes small steps between "easy" and "bursts everywhere", shows
 how to play each pattern with your hands, and tells you what your playing actually shows.
@@ -25,6 +25,15 @@ sudo pacman -S --needed rust sdl3 rubberband sqlite ffmpeg pkgconf
 ```
 
 `./install.sh --remove` takes the launcher out again and keeps your practice data.
+
+### Windows (beta)
+
+Download the `windows` zip from [Releases](https://github.com/dumbgoy88/taikowanko/releases), unpack the
+whole folder and start `Taikowanko.exe`. Nothing needs installing. Windows 10 or later, 64-bit. It is not
+signed, so Windows asks first: *More info*, then *Run anyway*.
+
+osu!lazer and osu!stable are found by themselves; `.osz` files and song folders work without osu!. Chart
+generation is not included. It has only been tested under Wine so far, so reports are very welcome.
 
 ## First fifteen minutes
 
@@ -76,7 +85,7 @@ new player can claim them in Settings.
 
 - osu! is only ever read. The lazer database is copied into memory and parsed there.
 - Music files are only read. Nothing is uploaded anywhere.
-- Practice data, charts and exports live in `~/.local/share/taikowanko`.
+- Practice data, charts and exports live in `~/.local/share/taikowanko`, on Windows in `%LOCALAPPDATA%\Taikowanko`.
 - *Export for osu!* writes an `.osz` to `exports/` there. Import it yourself when you want it.
 
 ## More
@@ -88,7 +97,7 @@ new player can claim them in Settings.
 ## Good to know
 
 - Developed and tested on CachyOS with KDE Plasma (Wayland), osu!lazer and a Rythmagica TDC10. Other
-  setups should work but are less tested. There is no Windows version.
+  setups should work but are less tested. The Windows version has not met a real Windows computer yet.
 - The numbers in [Research](docs/RESEARCH.md) and [Progress](PROGRESS.md) come from the person it was
   made for. Yours are worked out from your own plays.
 - Most of the code was written with [Claude Code](https://claude.com/claude-code).
@@ -98,5 +107,5 @@ new player can claim them in Settings.
 
 [Extras](extras/README.md) holds a few older osu! helper scripts.
 
-Code: [MIT](LICENSE). Fonts: SIL OFL (see `assets/fonts/LICENSES.md`). Wanko and all illustrations and sounds
+Code: [MIT](LICENSE). The Windows download contains the Rubber Band library and is therefore GPL as a whole. Fonts: SIL OFL (see `assets/fonts/LICENSES.md`). Wanko and all illustrations and sounds
 are original to this project.

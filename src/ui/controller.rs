@@ -140,7 +140,8 @@ fn test_panel(app: &mut App, ui: &mut Ui) {
         match &app.drum {
             Some(d) => {
                 ui.label(strong(d.model));
-                ui.label(small(format!("\"{}\", USB {}:{}, acting as a keyboard", d.name, d.vendor, d.product)));
+                let usb = if d.vendor.is_empty() { String::new() } else { format!(", USB {}:{}", d.vendor, d.product) };
+                ui.label(small(format!("\"{}\"{usb}, acting as a keyboard", d.name)));
             }
             None => {
                 ui.label(strong("No known drum is connected"));

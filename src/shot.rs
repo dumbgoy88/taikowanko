@@ -17,7 +17,9 @@ pub fn run(a: &[String], player: &str) -> Result<()> {
     let [scene, out, rest @ ..] = a else { bail!("shot <scene> <out.png> [WxH] [seconds]") };
     let size = rest.first().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1280, 820));
     let secs: f64 = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.2);
-    for (k, v) in [("SDL_VIDEO_DRIVER", "offscreen"), ("SDL_AUDIO_DRIVER", "dummy")] {
+    // Windows cannot draw OpenGL without a window.
+    let video = if cfg!(windows) { "windows" } else { "offscreen" };
+    for (k, v) in [("SDL_VIDEO_DRIVER", video), ("SDL_AUDIO_DRIVER", "dummy")] {
         if std::env::var_os(k).is_none() {
             sdl3::hint::set(k, v);
         }
@@ -64,6 +66,17 @@ pub fn run(a: &[String], player: &str) -> Result<()> {
             let c = e.load()?;
             let t = taikowanko::analyze::hard_spots(&c, &app.level, 1).first().map(|h| h.start);
             app.why = taikowanko::ui::why::open(&app, &e, &c, t);
+        }
+        // With SHOT_ADD a file or folder is added first, with SHOT_PICK the system's dialog is opened.
+        "sources" => {
+            app.tab = Tab::Charts;
+            app.charts.show_sources();
+            if let Some(v) = std::env::var_os("SHOT_ADD") {
+                std::env::split_paths(&v).for_each(|p| app.add_source(p));
+            }
+            if std::env::var_os("SHOT_PICK").is_some() {
+                app.pick(false);
+            }
         }
         "patterns" => app.tab = Tab::Patterns,
         s if s.starts_with("pattern:") => {

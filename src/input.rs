@@ -1,5 +1,5 @@
-//! Finding the physical drum. Everything here reads world-readable kernel text; no permissions
-//! or device configuration are touched.
+//! Finding the physical drum by the name it gives over USB. Nothing here needs permissions or touches
+//! device configuration.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrumDevice {
@@ -20,13 +20,18 @@ const KNOWN: [(&str, &str); 6] = [
     ("tatacon", "Taiko controller"),
 ];
 
+fn model(name: &str) -> Option<&'static str> {
+    let low = name.to_lowercase();
+    KNOWN.iter().find(|(k, _)| low.contains(k)).map(|k| k.1)
+}
+
+/// Kernel list of input devices, as in `/proc/bus/input/devices`.
 pub fn parse_devices(text: &str) -> Vec<DrumDevice> {
     text.split("\n\n")
         .filter_map(|b| {
             let field = |k: &str| b.lines().find_map(|l| l.strip_prefix(k));
             let name = field("N: Name=")?.trim().trim_matches('"').to_string();
-            let low = name.to_lowercase();
-            let model = KNOWN.iter().find(|(k, _)| low.contains(k))?.1;
+            let model = model(&name)?;
             let id = |k: &str| field("I: ")?.split_whitespace().find_map(|w| w.strip_prefix(k)).map(String::from);
             Some(DrumDevice {
                 vendor: id("Vendor=").unwrap_or_default(),
@@ -39,6 +44,30 @@ pub fn parse_devices(text: &str) -> Vec<DrumDevice> {
         .collect()
 }
 
+/// Windows has no such list, but SDL knows the names of the keyboards.
+#[cfg(windows)]
+pub fn find_drum() -> Option<DrumDevice> {
+    use sdl3::sys::{keyboard, stdinc::SDL_free};
+    let mut n = 0;
+    // Safety: SDL returns null or an array of `n` ids that is ours to free. Names are null or valid
+    // until the device goes away, and are copied at once.
+    let names: Vec<String> = unsafe {
+        let ids = keyboard::SDL_GetKeyboards(&mut n);
+        if ids.is_null() {
+            return None;
+        }
+        let v = (0..n as usize).filter_map(|i| {
+            let s = keyboard::SDL_GetKeyboardNameForID(*ids.add(i));
+            (!s.is_null()).then(|| std::ffi::CStr::from_ptr(s).to_string_lossy().into_owned())
+        });
+        let v = v.collect();
+        SDL_free(ids.cast());
+        v
+    };
+    names.into_iter().find_map(|name| Some(DrumDevice { model: model(&name)?, name, vendor: String::new(), product: String::new(), handlers: String::new() }))
+}
+
+#[cfg(not(windows))]
 pub fn find_drum() -> Option<DrumDevice> {
     parse_devices(&std::fs::read_to_string("/proc/bus/input/devices").ok()?).into_iter().next()
 }

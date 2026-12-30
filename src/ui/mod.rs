@@ -119,6 +119,11 @@ pub struct App {
     drum_seen: u64,
     pub index: Option<Job<anyhow::Result<IndexReport>>>,
     pub report: Option<IndexReport>,
+    /// Something was added while a scan was running, which did not know about it.
+    index_again: bool,
+    /// Answers from the system's file dialog, which come from another thread.
+    picked: (std::sync::mpsc::Sender<Picked>, std::sync::mpsc::Receiver<Picked>),
+    picking: bool,
     pub gen_job: Option<Job<anyhow::Result<String>>>,
     pub toast: Option<(String, u64)>,
     pub now: u64,
@@ -164,6 +169,8 @@ fn settings_of(db: &Db) -> Settings {
     st
 }
 
+type Picked = Result<Vec<std::path::PathBuf>, String>;
+
 impl App {
     pub fn new(ctx: &Context, player: &str, engine: Engine) -> anyhow::Result<App> {
         theme::install(ctx);
@@ -194,6 +201,9 @@ impl App {
             drum_seen: 0,
             index: None,
             report: None,
+            index_again: false,
+            picked: std::sync::mpsc::channel(),
+            picking: false,
             gen_job: None,
             toast: None,
             now: 0,
@@ -252,7 +262,7 @@ impl App {
             if let Some(j) = self.index.take() {
                 j.progress.cancel.store(true, Ordering::Relaxed);
             }
-            self.report = None;
+            (self.report, self.index_again) = (None, false);
             (self.play, self.why, self.plan, self.interlude, self.purpose) = (None, None, None, false, Purpose::Free);
             (self.charts, self.patterns, self.technique) = Default::default();
             (self.controller, self.practice, self.progress) = Default::default();
@@ -313,6 +323,7 @@ impl App {
 
     pub fn start_index(&mut self) {
         if self.index.is_some() {
+            self.index_again = true;
             return;
         }
         let sources = self.st.sources.clone();
@@ -608,6 +619,18 @@ impl App {
         if self.touched == 0 || self.play.is_some() || ctx.input(|i| !i.raw.events.is_empty()) {
             self.stir();
         }
+        if self.picking {
+            match self.picked.1.try_recv() {
+                Ok(r) => {
+                    self.picking = false;
+                    match r {
+                        Ok(v) => v.into_iter().for_each(|p| self.add_source(p)),
+                        Err(e) => self.say(format!("{e} You can also drop files on this window or type the path.")),
+                    }
+                }
+                Err(_) => ctx.request_repaint_after_secs(0.2),
+            }
+        }
         if let Some(j) = &self.index {
             if let Ok(r) = j.rx.try_recv() {
                 self.index = None;
@@ -616,6 +639,9 @@ impl App {
                     Err(e) => self.say(format!("The library scan failed: {e:#}")),
                 }
                 self.refresh();
+                if std::mem::take(&mut self.index_again) {
+                    self.start_index();
+                }
             } else {
                 ctx.request_repaint_after_secs(0.1);
             }
@@ -759,10 +785,35 @@ impl App {
         ctx.request_repaint_after_secs(0.5);
     }
 
+    /// Ask for songs with the system's own dialog. The answer arrives in `frame`.
+    pub fn pick(&mut self, folder: bool) {
+        use sdl3::dialog::{DialogError, DialogFileFilter, show_open_file_dialog, show_open_folder_dialog};
+        if self.picking {
+            return;
+        }
+        let tx = self.picked.0.clone();
+        let done: sdl3::dialog::DialogCallback = Box::new(move |r, _| {
+            let _ = tx.send(match r {
+                Ok(v) => Ok(v),
+                Err(DialogError::Canceled) => Ok(vec![]),
+                Err(e) => Err(format!("The file dialog did not open: {e}.")),
+            });
+        });
+        self.picking = true;
+        let from = None::<std::path::PathBuf>;
+        if folder {
+            show_open_folder_dialog(from, false, None, done);
+        } else if let Err(e) = show_open_file_dialog(&[DialogFileFilter { name: "osu! beatmaps", pattern: "osz" }], from, true, None, done) {
+            self.picking = false;
+            self.say(format!("The file dialog did not open: {e}"));
+        }
+    }
+
     pub fn add_source(&mut self, path: std::path::PathBuf) {
         if !path.exists() {
             return self.say(format!("{} does not exist.", path.display()));
         }
+        let path = library::real(path);
         let kind = if path.join("client.realm").is_file() { SourceKind::Lazer } else { SourceKind::Folder };
         if !self.st.sources.iter().any(|s| s.path == path) {
             self.st.sources.push(Source { kind, path, enabled: true });

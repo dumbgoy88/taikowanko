@@ -480,7 +480,7 @@ impl Drop for Tmp {
 }
 
 fn write_set(dir: &std::path::Path, name: &str, c: &Chart) {
-    let d = dir.join(name);
+    let d = dir.join(name.replace([':', '?'], "_"));
     std::fs::create_dir_all(&d).unwrap();
     let mut c = c.clone();
     c.meta.audio = "Audio.MP3".into();
@@ -738,7 +738,16 @@ fn a_friend_starts_fresh_and_cannot_touch_my_results() {
     // Removing: never the first player, never whoever is playing.
     assert!(all.remove(MAIN).is_err() && all.remove(&id).is_err() && all.remove("../data").is_err());
     all.set_active(MAIN).unwrap();
-    all.remove(&id).unwrap();
+    // Windows does not delete open files. Then it has to be all or nothing.
+    if all.remove(&id).is_err() {
+        assert_eq!(coach::sessions(&all.open(&id).unwrap(), 99).unwrap().len(), 5);
+        drop(sam);
+        all.remove(&id).unwrap();
+    } else {
+        drop(sam);
+    }
+    all.list();
+    assert_eq!(std::fs::read_dir(t.0.join("data/profiles")).unwrap().count(), 0, "nothing of theirs is left behind");
     assert_eq!(all.ids(), [MAIN]);
     assert!(all.open(&id).is_err(), "a removed player is not quietly recreated");
     assert_eq!(coach::sessions(&me, 99).unwrap().len(), before.0);
@@ -1182,4 +1191,50 @@ mod long_view {
         coach::save(&mut db, &NewSession { chart_key: "a", title: "a", activity: "Assessment", speed: 1.0, config: Default::default(), summary: Default::default(), stars: 0.0, started: START - DAY, hits: &h, simulated: false }).unwrap();
         assert_eq!(coach::last_assessment(&db).unwrap().map(|s| s.started), Some(START - DAY));
     }
+}
+
+// ---- finding songs ---------------------------------------------------------------------------
+
+#[test]
+fn installations_are_found_even_when_their_songs_were_moved() {
+    let t = Tmp::new("places");
+    let at = |p: &str| t.0.join(p);
+    let dir = |p: &str| std::fs::create_dir_all(at(p)).unwrap();
+    for d in ["roaming/osu", "big drive/lazer 楽/files", "stable/Songs", "moved/Songs", "elsewhere/maps", "odd/Songs", "empty"] {
+        dir(d);
+    }
+    // lazer: only a pointer in the usual place, the library itself on another drive.
+    std::fs::write(at("big drive/lazer 楽/client.realm"), "x").unwrap();
+    std::fs::write(at("roaming/osu/storage.ini"), format!("FullPath = {}\r\n", at("big drive/lazer 楽").display())).unwrap();
+    // stable: one as installed, one with its own songs folder, one whose setting points nowhere.
+    std::fs::write(at("stable/osu!.me.cfg"), "# osu!\r\nBeatmapDirectory = Songs\r\n").unwrap();
+    std::fs::write(at("moved/osu!.me.cfg"), format!("Volume = 3\r\nBeatmapDirectory = {}\r\n", at("elsewhere/maps").display())).unwrap();
+    std::fs::write(at("odd/osu!.me.cfg"), "BeatmapDirectory = Q:\\gone\r\n").unwrap();
+    let v = library::found(vec![at("roaming/osu"), at("none")], ["stable", "moved", "odd", "empty", "none", "stable"].map(at).to_vec());
+    let want = [(SourceKind::Lazer, "big drive/lazer 楽"), (SourceKind::Stable, "stable/Songs"), (SourceKind::Stable, "elsewhere/maps"), (SourceKind::Stable, "odd/Songs")];
+    assert_eq!(v.iter().map(|s| (s.kind, s.path.clone())).collect::<Vec<_>>(), want.map(|(k, p)| (k, library::real(at(p)))));
+    assert!(v.iter().all(|s| !s.path.to_string_lossy().starts_with(r"\\?")), "FFmpeg cannot open those");
+}
+
+#[test]
+fn a_downloaded_osz_is_enough_to_play() {
+    use std::io::Write;
+    let t = Tmp::new("osz");
+    let file = t.0.join("123 Someone - 夜 (1).osz");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    let mut c = busy();
+    c.meta.audio = "Audio.MP3".into();
+    for (n, b) in [("Someone - Test (Mapper) [Oni].osu", c.to_osu().into_bytes()), ("audio.mp3", b"sound".to_vec())] {
+        z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(&b).unwrap();
+    }
+    z.finish().unwrap();
+    let mut db = Db::memory().unwrap();
+    // The file by itself, as when it is dropped on the window.
+    let s = Source { kind: SourceKind::Folder, path: library::real(file.clone()), enabled: true };
+    let r = library::index(&mut db, std::slice::from_ref(&s), &Progress::default()).unwrap();
+    assert_eq!((r.added, r.errors.len()), (1, 0));
+    let e = &library::entries(&db, "").unwrap()[0];
+    assert_eq!(e.load().unwrap().notes.len(), c.notes.len());
+    assert_eq!(e.audio.as_ref().unwrap().read().unwrap(), b"sound");
 }
